@@ -43,6 +43,8 @@ actor ACPConnection {
     /// which must not append a replay to what it already shows.
     private var replays: [String: SessionInbox] = [:]
     private var submissions: [String: SessionInbox] = [:]
+    /// Parents of the sub-conversations loaded here.
+    private var parents: [String: String] = [:]
     private var pendingCreations = 0
     /// Messages about sessions that `session/new` has not yet returned to us.
     private var unclaimed: [(sessionID: String, message: SessionMessage)] = []
@@ -143,6 +145,11 @@ actor ACPConnection {
         inbox.continuation.finish()
     }
 
+    /// From now on a permission request of the sub-conversation belongs to its parent's session.
+    func adopt(_ subconversationID: String, parent: String) {
+        parents[subconversationID] = parent
+    }
+
     /// The directory of the live session with this ID, if there is one.
     func liveDirectory(of sessionID: String) -> String? {
         sessions[sessionID]?.directory
@@ -196,6 +203,11 @@ actor ACPConnection {
             }
             if let inbox = sessions[sessionID] {
                 inbox.continuation.yield(.permission(id: id, params: params))
+            } else if let inbox = parents[sessionID].flatMap({ sessions[$0] }),
+                      let callID = params["toolCall"]["toolCallId"].string {
+                // Name the call the way `agy` does when it forwards it to the parent itself.
+                let call = params["toolCall"].setting("toolCallId", to: "\(sessionID):\(callID)")
+                inbox.continuation.yield(.permission(id: id, params: params.setting("toolCall", to: call)))
             } else if pendingCreations > 0 {
                 unclaimed.append((sessionID, .permission(id: id, params: params)))
             } else {

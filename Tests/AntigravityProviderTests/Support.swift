@@ -41,6 +41,8 @@ final class GeminiDirectory {
         var database: OpaquePointer?
         defer { sqlite3_close(database) }
         try #require(sqlite3_open(store.summariesDatabase(in: url).path(percentEncoded: false), &database) == SQLITE_OK)
+        // As the client does: a reader may hold a lock for a moment.
+        sqlite3_busy_timeout(database, 2_000)
         var message: UnsafeMutablePointer<CChar>?
         let status = sqlite3_exec(database, sql, nil, nil, &message)
         try #require(status == SQLITE_OK, "\(message.map { String(cString: $0) } ?? "")")
@@ -55,7 +57,9 @@ final class GeminiDirectory {
                 title TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '',
                 step_count INTEGER NOT NULL DEFAULT 0, last_modified_time datetime NOT NULL,
                 workspace_uris TEXT NOT NULL, app_data_dir TEXT NOT NULL DEFAULT '',
-                killed numeric NOT NULL DEFAULT false, parent_conversation_id TEXT NOT NULL DEFAULT ''
+                killed numeric NOT NULL DEFAULT false, parent_conversation_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'CASCADE_RUN_STATUS_IDLE',
+                not_fully_idle numeric NOT NULL DEFAULT false, raw_summary BLOB
                 \(older ? "" : ", non_top_level NUMERIC NOT NULL DEFAULT 0")
             );
             """, store: store)
@@ -122,7 +126,10 @@ final class FakeAgy: Sendable {
     }
 
     func provider(_ gemini: GeminiDirectory, interruptTimeout: Duration = .seconds(10)) -> AntigravityProvider {
-        AntigravityProvider(launcher: launcher, geminiDirectory: gemini.url, interruptTimeout: interruptTimeout)
+        AntigravityProvider(
+            launcher: launcher, geminiDirectory: gemini.url, interruptTimeout: interruptTimeout,
+            pollInterval: .milliseconds(20)
+        )
     }
 
     /// Answers everything except `session/prompt`, which each test plays itself.

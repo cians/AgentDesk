@@ -4,12 +4,18 @@ import Foundation
 /// Assembles a transcript from the updates that `session/load` replays.
 struct HistoryBuilder {
     private var buffer = TranscriptBuffer()
-    private var mapper = UpdateMapper(namespace: "history")
+    private var mapper: UpdateMapper
     private var turn = 0
     private var isTurnOpen = false
     /// The message that further `user_message_chunk`s add to.
     private var openPrompt: (id: String, message: UserMessage)?
     private(set) var firstPrompt: String?
+
+    init(conversationID: String) {
+        mapper = UpdateMapper(namespace: "history", conversationID: conversationID, isLive: false)
+    }
+
+    var subagentCalls: [SubagentCall] { mapper.subagentCalls }
 
     mutating func apply(_ update: JSON) {
         guard update["sessionUpdate"].string == "user_message_chunk" else {
@@ -61,8 +67,19 @@ struct HistoryBuilder {
         buffer.upsert(TranscriptItem(id: prompt.id, content: .user(prompt.message)))
     }
 
-    mutating func finish() -> [TranscriptItem] {
-        closeTurn()
+    /// - Parameters:
+    ///   - subagents: States of the sub-agents that the index lists, by tool call ID.
+    ///   - isRunning: The conversation is still being worked on, so its last turn stays open.
+    mutating func finish(
+        subagents: [String: ToolCall.Status] = [:], isRunning: Bool = false
+    ) -> [TranscriptItem] {
+        for event in mapper.updateSubagents(subagents) { buffer.apply(event) }
+        if isRunning {
+            // The replay only has whole messages, even while the agent goes on working.
+            for event in mapper.finishMessage() { buffer.apply(event) }
+        } else {
+            closeTurn()
+        }
         return buffer.items
     }
 

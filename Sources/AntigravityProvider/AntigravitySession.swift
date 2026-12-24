@@ -9,6 +9,11 @@ actor AntigravitySession: AgentSession {
 
     private struct Turn {
         let number: Int
+        /// Started by the client, so no prompt response will end it. A prompt sent meanwhile joins
+        /// the turn, which then ends like any other.
+        var isSpontaneous = false
+        /// `send` has not handed over the prompt yet and alone decides what becomes of the turn.
+        var isSending = false
         let start = ContinuousClock.now
         /// Set once the prompt is on its way; from then on the turn must end with `.turnFinished`.
         var promptTag: String?
@@ -28,6 +33,8 @@ actor AntigravitySession: AgentSession {
         }
 
         var rpcID: JSON
+        /// The sub-conversation whose call this is.
+        var subconversationID: String?
         var toolCallID: String
         var options: [Option]
 
@@ -47,13 +54,24 @@ actor AntigravitySession: AgentSession {
 
     private let connection: ACPConnection
     private let inbox: SessionInbox
+    private let store: AntigravityStore
+    private let index: ConversationIndex
+    private let directory: SubagentDirectory
+    private let pollInterval: Duration
+    private let namespace = String(UUID().uuidString.prefix(8))
     private let interruptTimeout: Duration
     private let isNew: Bool
     private let continuation: AsyncStream<AgentEvent>.Continuation
 
     /// Current value and offered values of each `configOptions` entry.
     private var options: [String: (current: String?, values: [String])]
-    private var mapper = UpdateMapper(namespace: String(UUID().uuidString.prefix(8)))
+    private var mapper: UpdateMapper
+    /// Calls of sub-agents that reach this session, by sub-conversation.
+    private var subagentMappers: [String: (id: Subagent.ID, mapper: UpdateMapper)] = [:]
+    /// How often the index has not yet listed the agent of a call.
+    private var unmatchedPolls: [String: Int] = [:]
+    private var lastActivity = ContinuousClock.now
+    private var watcher: Task<Void, Never>?
     private var permissionMode = PermissionMode.ask
     private var turn: Turn?
     private var turnCount = 0
@@ -71,13 +89,22 @@ actor AntigravitySession: AgentSession {
     init(
         connection: ACPConnection,
         inbox: SessionInbox,
+        store: AntigravityStore,
+        index: ConversationIndex,
+        directory: SubagentDirectory,
         configOptions: JSON,
         baseline: ContextBaseline?,
         isNew: Bool,
-        interruptTimeout: Duration
+        interruptTimeout: Duration,
+        pollInterval: Duration
     ) {
         self.connection = connection
         self.inbox = inbox
+        self.store = store
+        self.index = index
+        self.directory = directory
+        self.pollInterval = pollInterval
+        mapper = UpdateMapper(namespace: namespace, conversationID: inbox.sessionID, isLive: true)
         self.baseline = baseline
         self.isNew = isNew
         self.interruptTimeout = interruptTimeout
@@ -97,10 +124,12 @@ actor AntigravitySession: AgentSession {
 
     func send(_ input: UserInput, settings: TurnSettings) async throws {
         try requireConnection()
-        guard turn == nil else { throw AgentError.requestFailed("上一轮对话尚未结束。") }
+        // A turn the client started on its own takes the prompt in and ends with it.
+        let spontaneous = turn
+        guard spontaneous?.isSpontaneous != false else { throw AgentError.requestFailed("上一轮对话尚未结束。") }
         turnCount += 1
         let number = turnCount
-        turn = Turn(number: number)
+        turn = Turn(number: number, isSpontaneous: spontaneous != nil, isSending: true)
         abandonedTag = nil
         permissionMode = settings.permissionMode
 
@@ -110,12 +139,16 @@ actor AntigravitySession: AgentSession {
             try await apply(settings)
             try requireConnection()
         } catch {
-            turn = nil
+            if turn?.number == number { turn = spontaneous }
             throw error
         }
         if promptCount == 0 { firstPrompt = input.promptText }
         mapper.beginTurn()
         if turn?.isInterrupted == true {
+            if spontaneous != nil {
+                connection.notify("session/cancel", ["sessionId": key.id])
+                abandonedTag = "spontaneous"
+            }
             finishTurn(.interrupted)
         } else {
             do {
@@ -123,7 +156,7 @@ actor AntigravitySession: AgentSession {
             } catch {
                 // A disconnect handled meanwhile has already ended the turn.
                 guard turn?.number == number else { return }
-                turn = nil
+                turn = spontaneous
                 throw error
             }
         }
@@ -132,8 +165,15 @@ actor AntigravitySession: AgentSession {
     func interrupt() async {
         guard let current = turn, !current.isInterrupted else { return }
         turn?.isInterrupted = true
-        // Otherwise whoever is sending the prompt cancels it right after.
-        if current.isPromptSent { cancelPrompt() }
+        if current.isSpontaneous, !current.isSending {
+            // There is no response to wait for.
+            connection.notify("session/cancel", ["sessionId": key.id])
+            abandonedTag = "spontaneous"
+            finishTurn(.interrupted)
+        } else if current.isPromptSent {
+            // Otherwise whoever is sending the prompt cancels it right after.
+            cancelPrompt()
+        }
     }
 
     func respond(to requestID: String, with decision: ApprovalDecision) async {
@@ -155,7 +195,7 @@ actor AntigravitySession: AgentSession {
             verdict = .declined
         }
         answer(approval.rpcID, with: option)
-        emit(mapper.resolveApproval(of: approval.toolCallID, verdict: verdict))
+        resolve(approval, verdict: verdict)
         emit(.approvalResolved(id: requestID))
     }
 
@@ -166,7 +206,8 @@ actor AntigravitySession: AgentSession {
     func close() async {
         guard !isClosed else { return }
         isClosed = true
-        if turn?.promptTag != nil {
+        watcher?.cancel()
+        if turn?.promptTag != nil || turn?.isSpontaneous == true {
             connection.notify("session/cancel", ["sessionId": key.id])
             finishTurn(.interrupted)
         }
@@ -230,6 +271,8 @@ actor AntigravitySession: AgentSession {
         let tag = "\(inbox.id)-\(promptCount)"
         turn?.promptTag = tag
         turn?.isPromptSent = false
+        turn?.isSpontaneous = false
+        turn?.isSending = false
         try await connection.submit(
             "session/prompt", ["sessionId": key.id, "prompt": blocks.json], tag: tag, replyingTo: inbox
         )
@@ -283,7 +326,28 @@ actor AntigravitySession: AgentSession {
             receiveUsage(update)
         default:
             guard turn != nil || abandonedTag == nil else { return }
-            emit(mapper.apply(update))
+            receiveContent(update)
+        }
+    }
+
+    private func receiveContent(_ update: JSON) {
+        lastActivity = .now
+        let toolCallID = update["toolCallId"].string
+        if let (subconversationID, callID) = toolCallID.flatMap(forwarded) {
+            apply(to: subconversationID) { $0.apply(update.setting("toolCallId", to: callID)) }
+            return
+        }
+        // Late news about an old call is not a new turn.
+        let isWork = switch update["sessionUpdate"].string {
+        case "agent_message_chunk", "agent_thought_chunk", "plan": true
+        case "tool_call": toolCallID.map { !mapper.contains($0) } ?? false
+        default: false
+        }
+        if isWork { startSpontaneousTurn() }
+        emit(mapper.apply(update))
+        if update["name"].string == "invoke_subagent" {
+            directory.record(mapper.subagentCalls, of: key.id, isComplete: isNew)
+            watch()
         }
     }
 
@@ -301,22 +365,34 @@ actor AntigravitySession: AgentSession {
     }
 
     private func receivePermission(id: JSON, params: JSON) {
-        let toolCall = params["toolCall"]
-        guard let toolCallID = toolCall["toolCallId"].string,
+        var toolCall = params["toolCall"]
+        guard var toolCallID = toolCall["toolCallId"].string,
               turn.map({ !$0.isInterrupted }) ?? (abandonedTag == nil)
         else { return answer(id, with: nil) }
+        var subconversationID: String?
+        if let (conversation, callID) = forwarded(toolCallID) {
+            subconversationID = conversation
+            toolCallID = callID
+            toolCall = toolCall.setting("toolCallId", to: callID)
+        } else {
+            startSpontaneousTurn()
+        }
 
-        let approval = Approval(rpcID: id, toolCallID: toolCallID, options: (params["options"].array ?? []).compactMap {
-            guard let optionID = $0["optionId"].string, let kind = $0["kind"].string else { return nil }
-            return Approval.Option(id: optionID, kind: kind, name: $0["name"].string ?? "")
-        })
-        emit(mapper.awaitApproval(toolCall))
+        let options = (params["options"].array ?? []).compactMap { option -> Approval.Option? in
+            guard let optionID = option["optionId"].string, let kind = option["kind"].string else { return nil }
+            return Approval.Option(id: optionID, kind: kind, name: option["name"].string ?? "")
+        }
+        let approval = Approval(
+            rpcID: id, subconversationID: subconversationID, toolCallID: toolCallID, options: options
+        )
+        apply(to: subconversationID) { $0.awaitApproval(toolCall) }
         if permissionMode == .fullAccess, let allow = approval.option("allow_once") {
             answer(id, with: allow)
-            emit(mapper.resolveApproval(of: toolCallID, verdict: nil))
+            resolve(approval, verdict: nil)
             return
         }
-        guard let tool = mapper.toolCall(id: toolCallID) else { return answer(id, with: nil) }
+        let subagent = subconversationID.flatMap { subagentMappers[$0] }
+        guard let tool = (subagent?.mapper ?? mapper).toolCall(id: toolCallID) else { return answer(id, with: nil) }
         let requestID = UUID().uuidString
         approvals[requestID] = approval
         let subject: ApprovalRequest.Subject = switch tool.kind {
@@ -331,7 +407,7 @@ actor AntigravitySession: AgentSession {
             .tool(name: tool.kind == .mcp ? tool.title : tool.name, input: tool.input ?? tool.title)
         }
         emit(.approvalRequested(ApprovalRequest(
-            id: requestID, itemID: toolCallID, subject: subject, reason: tool.detail,
+            id: requestID, itemID: toolCallID, subagentID: subagent?.id, subject: subject, reason: tool.detail,
             sessionGrantLabel: approval.sessionGrant == nil ? nil : "本会话内不再询问"
         )))
     }
@@ -348,7 +424,7 @@ actor AntigravitySession: AgentSession {
     private func cancelApprovals() {
         for (requestID, approval) in approvals {
             answer(approval.rpcID, with: nil)
-            emit(mapper.resolveApproval(of: approval.toolCallID, verdict: .cancelled))
+            resolve(approval, verdict: .cancelled)
             emit(.approvalResolved(id: requestID))
         }
         approvals = [:]
@@ -410,7 +486,8 @@ actor AntigravitySession: AgentSession {
     private func disconnected(detail: String?) {
         let error = AgentError.processExited(.antigravity, detail: detail)
         exitError = error
-        if turn?.promptTag != nil { finishTurn(.failed, error: error) }
+        watcher?.cancel()
+        if turn?.promptTag != nil || turn?.isSpontaneous == true { finishTurn(.failed, error: error) }
         cancelApprovals()
         continuation.finish()
     }
@@ -421,6 +498,15 @@ actor AntigravitySession: AgentSession {
         current.interruptWatchdog?.cancel()
         cancelApprovals()
         emit(mapper.endTurn(status))
+        for subconversationID in subagentMappers.keys.sorted() {
+            apply(to: subconversationID) { $0.endTurn(status) }
+        }
+        // Cancelling a prompt stops its sub-agents too.
+        if status != .completed {
+            let verdict: ToolCall.Status = status == .interrupted ? .cancelled : .failed
+            let stopped = mapper.runningSubagentCalls.map { ($0, verdict) }
+            emit(mapper.updateSubagents(Dictionary(uniqueKeysWithValues: stopped)))
+        }
         if let notice {
             emit(.item(TranscriptItem(
                 id: "notice-\(UUID().uuidString)", content: .notice(Notice(level: .warning, text: notice))
@@ -434,6 +520,88 @@ actor AntigravitySession: AgentSession {
             content: .turnEnd(TurnSummary(status: status, durationMs: durationMs))
         )))
         emit(.turnFinished(TurnResult(status: status, error: error, durationMs: durationMs)))
+    }
+
+    // MARK: Sub-agents
+
+    /// `agy` passes a sub-agent's call to its parent, when it needs permission, as
+    /// `<sub-conversation>:<call>`. Returns `nil` for the session's own calls, and when the
+    /// sub-conversation cannot be placed yet, which leaves the call in the main transcript.
+    private func forwarded(_ toolCallID: String) -> (subconversationID: String, callID: String)? {
+        let parts = toolCallID.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2, UUID(uuidString: parts[0]) != nil else { return nil }
+        if subagentMappers[parts[0]] == nil {
+            let matches = SubagentID.match(directory.calls(of: key.id), with: index.subagents(of: key.id, in: store))
+            guard let callID = matches.first(where: { $0.value.conversationID == parts[0] })?.key else { return nil }
+            subagentMappers[parts[0]] = (
+                SubagentID.make(conversation: key.id, toolCallID: callID),
+                UpdateMapper(namespace: namespace, conversationID: parts[0], isLive: true)
+            )
+        }
+        return (parts[0], parts[1])
+    }
+
+    /// Runs `change` on the mapper of the session, or of a sub-agent, and reports what it did.
+    private func apply(to subconversationID: String?, _ change: (inout UpdateMapper) -> [AgentEvent]) {
+        guard let subconversationID else { return emit(change(&mapper)) }
+        guard var subagent = subagentMappers[subconversationID] else { return }
+        let events = change(&subagent.mapper)
+        subagentMappers[subconversationID] = subagent
+        emit(events.map { .subagent(id: subagent.id, event: $0) })
+    }
+
+    private func resolve(_ approval: Approval, verdict: ToolCall.Status?) {
+        apply(to: approval.subconversationID) { $0.resolveApproval(of: approval.toolCallID, verdict: verdict) }
+    }
+
+    // MARK: Watching the index
+
+    private func startSpontaneousTurn() {
+        guard turn == nil else { return }
+        turnCount += 1
+        turn = Turn(number: turnCount, isSpontaneous: true)
+        mapper.beginTurn()
+        emit(.turnStarted)
+        watch()
+    }
+
+    /// Neither the state of a sub-agent nor the end of a spontaneous turn is announced.
+    private func watch() {
+        guard watcher == nil, !isClosed else { return }
+        watcher = Task { [weak self, pollInterval] in
+            while (try? await Task.sleep(for: pollInterval)) != nil {
+                guard await self?.poll() == true else { return }
+            }
+        }
+    }
+
+    /// - Returns: Whether there is still something to watch.
+    private func poll() -> Bool {
+        let calls = mapper.subagentCalls
+        if !calls.isEmpty {
+            let matches = SubagentID.match(directory.calls(of: key.id), with: index.subagents(of: key.id, in: store))
+            // Only agents still running: a stopped one stays stopped, although the index, which
+            // may lag behind, does not record that it was.
+            var statuses: [String: ToolCall.Status] = [:]
+            for id in mapper.runningSubagentCalls {
+                if let record = matches[id] {
+                    statuses[id] = .init(subagent: record)
+                } else {
+                    unmatchedPolls[id, default: 0] += 1
+                    // An agent that never shows up must not count as running for ever.
+                    if unmatchedPolls[id, default: 0] > 15 { statuses[id] = .completed }
+                }
+            }
+            emit(mapper.updateSubagents(statuses))
+        }
+        if let turn, turn.isSpontaneous, !turn.isSending, approvals.isEmpty,
+           ContinuousClock.now - lastActivity >= pollInterval, index.isRunning(key.id, in: store) != true {
+            finishTurn(.completed)
+        }
+        let isNeeded = turn?.isSpontaneous == true || !mapper.runningSubagentCalls.isEmpty
+            || (turn != nil && !calls.isEmpty)
+        if !isNeeded { watcher = nil }
+        return isNeeded
     }
 
     private func emit(_ event: AgentEvent) {

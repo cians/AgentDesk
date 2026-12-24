@@ -10,6 +10,8 @@ public final class AntigravityProvider: AgentProvider {
     private let launcher: AgyLauncher
     private let index: ConversationIndex
     private let interruptTimeout: Duration
+    private let pollInterval: Duration
+    private let subagents = SubagentDirectory()
     private let cliServer: ACPServer
     private let desktopServer: ACPServer
     private let modelCache = Mutex<[ModelInfo]?>(nil)
@@ -24,9 +26,15 @@ public final class AntigravityProvider: AgentProvider {
         )
     }
 
-    init(launcher: AgyLauncher, geminiDirectory: URL, interruptTimeout: Duration = .seconds(10)) {
+    init(
+        launcher: AgyLauncher,
+        geminiDirectory: URL,
+        interruptTimeout: Duration = .seconds(10),
+        pollInterval: Duration = .seconds(2)
+    ) {
         self.launcher = launcher
         self.interruptTimeout = interruptTimeout
+        self.pollInterval = pollInterval
         index = ConversationIndex(gemini: geminiDirectory)
         cliServer = ACPServer { try await launcher.connect(AntigravityStore.cli.serverArguments) }
         desktopServer = ACPServer { try await launcher.connect(AntigravityStore.desktop.serverArguments) }
@@ -82,28 +90,95 @@ public final class AntigravityProvider: AgentProvider {
     }
 
     public func history(of session: SessionSummary) async throws -> SessionHistory {
-        let sessionID = session.key.id
+        try await shared(session.key.id) { [self] in
+            let conversationID = session.key.id
+            let store = index.store(of: conversationID)
+            // Closing stops what a sub-conversation is doing, and a caller may name one.
+            var replay = try await replay(
+                conversationID, store: store, directory: session.directory,
+                mayClose: index.isRunning(conversationID, in: store) != true
+            )
+            let matches = recordSubagents(replay.builder, of: conversationID, in: store)
+            let items = replay.builder.finish(subagents: matches.mapValues(ToolCall.Status.init(subagent:)))
+            return SessionHistory(items: items, contextUsage: replay.contextUsage)
+        }
+    }
+
+    public func subagentHistory(_ id: Subagent.ID, of session: SessionSummary) async throws -> SessionHistory {
+        guard let (parentID, toolCallID) = SubagentID.parse(id) else { return SessionHistory(items: []) }
+        let store = index.store(of: parentID)
+        // After a restart nothing is known about the call, so read the conversation that made it.
+        if !subagents.calls(of: parentID).contains(where: { $0.toolCallID == toolCallID }) {
+            var parent = session
+            parent.key.id = parentID
+            _ = try await history(of: parent)
+        }
+        guard let call = subagents.calls(of: parentID).first(where: { $0.toolCallID == toolCallID }) else {
+            return SessionHistory(items: [])
+        }
+        // The replay lacks the prompt.
+        let prompt = TranscriptItem(id: "prompt-\(id)", content: .user(UserMessage(text: call.prompt)))
+        let matches = SubagentID.match(
+            subagents.calls(of: parentID), with: index.subagents(of: parentID, in: store)
+        )
+        // Not created yet.
+        guard let record = matches[toolCallID] else { return SessionHistory(items: [prompt]) }
+
+        return try await shared(id) { [self] in
+            let connection = try await server(store).connection()
+            await connection.adopt(record.conversationID, parent: parentID)
+            let isParentLive = await connection.liveDirectory(of: parentID) != nil
+            // Closing a sub-conversation stops its agent, so only ever close one that is surely idle.
+            var replay = try await replay(
+                record.conversationID, store: store,
+                directory: await connection.liveDirectory(of: parentID) ?? session.directory,
+                mayClose: !record.isRunning && !isParentLive
+            )
+            let matches = recordSubagents(replay.builder, of: record.conversationID, in: store)
+            let items = replay.builder.finish(
+                subagents: matches.mapValues(ToolCall.Status.init(subagent:)), isRunning: record.isRunning
+            )
+            return SessionHistory(items: [prompt] + items, contextUsage: replay.contextUsage)
+        }
+    }
+
+    /// Runs `load`, or waits for the run under the same key that is already going on.
+    private func shared(
+        _ key: String, _ load: @escaping @Sendable () async throws -> SessionHistory
+    ) async throws -> SessionHistory {
         let task = runningHistories.withLock { running in
-            if let task = running[sessionID] { return task }
+            if let task = running[key] { return task }
             let task = Task {
-                defer { runningHistories.withLock { $0[sessionID] = nil } }
-                return try await replay(sessionID, directory: session.directory)
+                defer { runningHistories.withLock { $0[key] = nil } }
+                return try await load()
             }
-            running[sessionID] = task
+            running[key] = task
             return task
         }
         return try await task.value
     }
 
-    private func replay(_ sessionID: String, directory: String?) async throws -> SessionHistory {
-        let store = index.store(of: sessionID)
+    private func recordSubagents(
+        _ builder: HistoryBuilder, of conversationID: String, in store: AntigravityStore
+    ) -> [String: SubagentRecord] {
+        let calls = builder.subagentCalls
+        subagents.record(calls, of: conversationID, isComplete: true)
+        guard !calls.isEmpty else { return [:] }
+        return SubagentID.match(
+            subagents.calls(of: conversationID), with: index.subagents(of: conversationID, in: store)
+        )
+    }
+
+    private func replay(
+        _ conversationID: String, store: AntigravityStore, directory: String?, mayClose: Bool
+    ) async throws -> (builder: HistoryBuilder, contextUsage: ContextUsage?) {
         let connection = try await server(store).connection()
         // Loading moves a session to the given directory, so a live one must keep its own.
-        let cwd = await connection.liveDirectory(of: sessionID)
+        let cwd = await connection.liveDirectory(of: conversationID)
             ?? directory.flatMap { Self.isDirectory($0) ? $0 : nil }
             ?? FileManager.default.temporaryDirectory.path(percentEncoded: false)
 
-        let inbox = await connection.beginReplay(sessionID, directory: cwd)
+        let inbox = await connection.beginReplay(conversationID, directory: cwd)
         func deadline(_ timeout: Duration) -> Task<Void, Never> {
             Task {
                 if (try? await Task.sleep(for: timeout)) != nil { await connection.endReplay(inbox) }
@@ -112,12 +187,12 @@ public final class AntigravityProvider: AgentProvider {
         var watchdog = deadline(.seconds(120))
         defer { watchdog.cancel() }
 
-        var builder = HistoryBuilder()
+        var builder = HistoryBuilder(conversationID: conversationID)
         var usageUpdate: JSON?
         var isLoaded = false
         do {
             try await connection.submit(
-                "session/load", ["sessionId": sessionID, "cwd": cwd, "mcpServers": [] as JSON],
+                "session/load", ["sessionId": conversationID, "cwd": cwd, "mcpServers": [] as JSON],
                 tag: inbox.id.uuidString, replyingTo: inbox
             )
             messages: for await message in inbox.messages {
@@ -149,15 +224,12 @@ public final class AntigravityProvider: AgentProvider {
         }
         await connection.endReplay(inbox)
         guard isLoaded else { throw AgentError.requestFailed("加载 Antigravity 会话超时。") }
-        await connection.release(sessionID)
+        if mayClose { await connection.release(conversationID) }
 
-        let items = builder.finish()
-        let baseline = ContextBaseline.read(from: store.transcriptLog(sessionID, in: index.gemini))
-            .map { ContextBaseline(firstRequestTokens: $0.firstRequestTokens, firstPrompt: builder.firstPrompt) }
-        return SessionHistory(
-            items: items,
-            contextUsage: usageUpdate.flatMap { ContextUsage.antigravity($0, baseline: baseline) }
-        )
+        let firstPrompt = builder.firstPrompt
+        let baseline = ContextBaseline.read(from: store.transcriptLog(conversationID, in: index.gemini))
+            .map { ContextBaseline(firstRequestTokens: $0.firstRequestTokens, firstPrompt: firstPrompt) }
+        return (builder, usageUpdate.flatMap { ContextUsage.antigravity($0, baseline: baseline) })
     }
 
     public func startSession(_ configuration: SessionConfiguration) async throws -> any AgentSession {
@@ -168,8 +240,15 @@ public final class AntigravityProvider: AgentProvider {
         let inbox: SessionInbox
         let result: JSON
         var baseline: ContextBaseline?
+        var store = AntigravityStore.cli
         if let sessionID = configuration.resuming {
-            let store = index.store(of: sessionID)
+            store = index.store(of: sessionID)
+            // New calls can only be matched to their agents when the earlier ones are known.
+            if !subagents.isComplete(sessionID), !index.subagents(of: sessionID, in: store).isEmpty {
+                _ = try await history(of: SessionSummary(
+                    key: SessionKey(.antigravity, sessionID), title: "", directory: directory, updatedAt: .now
+                ))
+            }
             connection = try await server(store).connection()
             inbox = await connection.attach(sessionID, directory: directory)
             do {
@@ -182,13 +261,14 @@ public final class AntigravityProvider: AgentProvider {
             }
             baseline = ContextBaseline.read(from: store.transcriptLog(sessionID, in: index.gemini))
         } else {
-            connection = try await server(.cli).connection()
+            connection = try await server(store).connection()
             (result, inbox) = try await connection.create(directory: directory)
         }
 
         let session = AntigravitySession(
-            connection: connection, inbox: inbox, configOptions: result["configOptions"], baseline: baseline,
-            isNew: configuration.resuming == nil, interruptTimeout: interruptTimeout
+            connection: connection, inbox: inbox, store: store, index: index, directory: subagents,
+            configOptions: result["configOptions"], baseline: baseline, isNew: configuration.resuming == nil,
+            interruptTimeout: interruptTimeout, pollInterval: pollInterval
         )
         await session.listen()
         return session

@@ -21,6 +21,12 @@ struct UpdateMapper {
 
     /// Distinguishes generated item IDs of a replay from those of live sessions.
     private let namespace: String
+    private let conversationID: String
+    /// A live agent is at work until the index says otherwise; a recorded one is done.
+    private let isLive: Bool
+    /// The `invoke_subagent` calls in order, and what is known about their agents.
+    private var agentCalls: [String] = []
+    private var agentStatuses: [String: ToolCall.Status] = [:]
     private var turn = 0
     private var serial = 0
     private var streaming: Message?
@@ -30,8 +36,62 @@ struct UpdateMapper {
     private var openCalls: [String] = []
     private var previousKind: String?
 
-    init(namespace: String) {
+    init(namespace: String, conversationID: String, isLive: Bool) {
         self.namespace = namespace
+        self.conversationID = conversationID
+        self.isLive = isLive
+    }
+
+    // MARK: Sub-agents
+
+    var subagentCalls: [SubagentCall] {
+        agentCalls.compactMap { id in
+            calls[id].map { call in
+                let status = toolCall(call).status
+                let input = Self.input(call.fields)
+                return SubagentCall(
+                    toolCallID: id, role: input["Role"].string ?? "", prompt: input["Prompt"].string ?? "",
+                    didNotStart: status == .failed || status == .declined
+                )
+            }
+        }
+    }
+
+    var runningSubagentCalls: [String] {
+        agentCalls.filter { id in calls[id].map { toolCall($0).subagents.first?.status == .running } ?? false }
+    }
+
+    /// Re-emits the tool items whose agent changed state.
+    mutating func updateSubagents(_ statuses: [String: ToolCall.Status]) -> [AgentEvent] {
+        var events: [AgentEvent] = []
+        for id in agentCalls {
+            guard let status = statuses[id], let call = calls[id],
+                  toolCall(call).subagents.first?.status != status
+            else { continue }
+            agentStatuses[id] = status
+            events.append(item(id))
+        }
+        return events
+    }
+
+    private static func input(_ fields: JSON) -> JSON {
+        fields["rawInput"].object != nil ? fields["rawInput"] : fields["args"]
+    }
+
+    private func subagent(of call: Call, toolStatus: ToolCall.Status) -> Subagent? {
+        guard call.fields["name"].string == "invoke_subagent", let id = call.fields["toolCallId"].string
+        else { return nil }
+        let input = Self.input(call.fields)
+        let role = input["Role"].string
+        let title = input["Prompt"].string?.asSessionTitle(limit: 120) ?? ""
+        let didNotStart = toolStatus == .failed || toolStatus == .declined || toolStatus == .cancelled
+        return Subagent(
+            id: SubagentID.make(conversation: conversationID, toolCallID: id),
+            title: title.isEmpty ? role ?? "子 Agent" : title,
+            role: role,
+            modelID: input["Model"].string.flatMap { $0.isEmpty ? nil : $0 },
+            status: didNotStart ? toolStatus : agentStatuses[id] ?? (isLive ? .running : .completed)
+        )
     }
 
     mutating func beginTurn() {
@@ -86,6 +146,10 @@ struct UpdateMapper {
         return [item(id)]
     }
 
+    func contains(_ id: String) -> Bool {
+        calls[id] != nil
+    }
+
     func toolCall(id: String) -> ToolCall? {
         calls[id].map(toolCall)
     }
@@ -119,7 +183,7 @@ struct UpdateMapper {
         return events
     }
 
-    private mutating func finishMessage() -> [AgentEvent] {
+    mutating func finishMessage() -> [AgentEvent] {
         guard let message = streaming else { return [] }
         streaming = nil
         return [item(message, isStreaming: false)]
@@ -145,6 +209,7 @@ struct UpdateMapper {
             call.fields = call.fields.setting(key, to: value)
         }
         calls[id] = call
+        if isNew, call.fields["name"].string == "invoke_subagent" { agentCalls.append(id) }
 
         var events = isNew ? finishMessage() : []
         if isPlan(call.fields) {
@@ -206,6 +271,7 @@ struct UpdateMapper {
         } else {
             .running
         }
+        tool.subagents = subagent(of: call, toolStatus: tool.status).map { [$0] } ?? []
         return tool
     }
 }
