@@ -226,6 +226,20 @@ private func ids(_ rows: [SidebarContent.Row]) -> [String] { rows.map(\.session.
         #expect(build(sessions, library, query: "nothing") == SidebarContent())
     }
 
+    @Test func subdirectoriesBelongToTheProjectAroundThem() {
+        let files = FakeFileSystem(["/code/repo": .directory])
+        func paths(_ directories: [String], _ library: LibraryState = LibraryState()) -> [String] {
+            SidebarContent.build(
+                sessions: directories.map { session($0, $0) }, state: library, resolver: makeResolver(files)
+            ).projects.map(\.path).sorted()
+        }
+        #expect(paths(["/work/lab", "/work/lab/results/run1", "/work/lab/results/run2/deep"]) == ["/work/lab"])
+        // Holds a repository, so it is not a project around its neighbours.
+        #expect(paths(["/code", "/code/repo", "/code/notes"]) == ["/code", "/code/notes", "/code/repo"])
+        let library = state(projects: ["/work/lab/own": { $0.isAdded = true }])
+        #expect(paths(["/work/lab", "/work/lab/own"], library) == ["/work/lab", "/work/lab/own"])
+    }
+
     @Test func onlyRecentProjectsAreOpenUntilTheUserDecides() {
         let sessions = (1...7).map { session("s\($0)", "/code/p\($0)", at: TimeInterval(100 - $0)) }
         let library = state(projects: [

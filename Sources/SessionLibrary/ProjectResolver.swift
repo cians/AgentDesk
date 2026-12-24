@@ -30,6 +30,12 @@ public struct ProjectResolver: Sendable {
         return cache.record(project?.string, for: directory)
     }
 
+    /// Whether the directory itself is the root of a Git checkout.
+    func isRepository(_ path: String) -> Bool {
+        guard let path = DirectoryPath(path), !needsPermission(path) else { return false }
+        return fileSystem.gitEntry(in: path.string) != nil
+    }
+
     private func resolve(_ path: DirectoryPath) -> DirectoryPath? {
         if hasNoProject(path) { return nil }
         if let repository = claudeWorktreeOwner(of: path) { return resolve(repository) }
