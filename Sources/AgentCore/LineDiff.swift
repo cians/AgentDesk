@@ -28,7 +28,7 @@ extension FileChange {
 
     private static func splitLines(_ text: String) -> [Substring] {
         guard !text.isEmpty else { return [] }
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var lines = text.textLines
         if lines.last?.isEmpty == true { lines.removeLast() }
         return lines
     }

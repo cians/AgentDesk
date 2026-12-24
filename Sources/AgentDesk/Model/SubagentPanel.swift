@@ -37,6 +37,8 @@ final class SubagentPanel {
 
     func agent(_ id: Subagent.ID) -> Subagent? { known[id] }
 
+    func isRunning(_ id: Subagent.ID) -> Bool { known[id].map { !$0.status.isFinished } ?? false }
+
     // MARK: Input from the session
 
     /// Picks up the agents a tool call mentions.
@@ -179,6 +181,4 @@ final class SubagentPanel {
         guard let id = path.last, !isRunning(id) else { return }
         view?.setRunning(since: nil)
     }
-
-    private func isRunning(_ id: Subagent.ID) -> Bool { known[id].map { !$0.status.isFinished } ?? false }
 }

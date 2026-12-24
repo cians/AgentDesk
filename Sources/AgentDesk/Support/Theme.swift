@@ -7,6 +7,12 @@ enum Theme {
     /// Must match the transcript's assumptions about its backdrop.
     static let background = dynamic(light: 0xFFFFFF, dark: 0x1C1C1E)
     static let composer = dynamic(light: 0xFFFFFF, dark: 0x262628)
+    /// Height of a row's content; the list adds 8 pt.
+    static let sidebarRowHeight: CGFloat = 21
+    static let sidebarFont = Font.system(size: 13.5)
+    static let sidebarCaption = Font.system(size: 12)
+    static let sidebarHeader = Font.system(size: 12, weight: .semibold)
+
     static let hairline = Color.primary.opacity(0.1)
     static let subtleFill = Color.primary.opacity(0.06)
 

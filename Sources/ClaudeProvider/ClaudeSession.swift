@@ -15,8 +15,9 @@ actor ClaudeSession: AgentSession {
     }
 
     private struct Turn {
-        /// The `uuid` of the user message that started it.
-        var id: String
+        var number: Int
+        /// The `uuid` of the user message it answers; `nil` while the CLI runs it on its own.
+        var messageID: String?
         /// The CLI has echoed the message, so it is part of whatever is running now.
         var isTakenUp = false
         var isInterrupted = false
@@ -34,9 +35,12 @@ actor ClaudeSession: AgentSession {
     private var applied: Applied
     private var translator = StreamTranslator()
     private var turn: Turn?
+    private var turnCount = 0
     private var isSending = false
+    /// The end of the CLI's own turn, held back while a message is on its way into it.
+    private var heldResult: TurnResult?
     private var isDead = false
-    private var prompts: [String: PermissionPrompt] = [:]
+    private var prompts: [String: (prompt: PermissionPrompt, request: ApprovalRequest)] = [:]
     private var lastRequestModel: String?
     private var lastRequestTokens: Int?
     private var title: String?
@@ -79,32 +83,44 @@ actor ClaudeSession: AgentSession {
 
     func send(_ input: UserInput, settings: TurnSettings) async throws {
         guard !isDead else { throw await connection.exitError() }
-        guard turn == nil, !isSending else { throw AgentError.requestFailed("上一轮还没有结束。") }
+        // A turn the CLI started on its own takes the message in, so sending during it is fine.
+        guard turn?.messageID == nil, !isSending else { throw AgentError.requestFailed("上一轮还没有结束。") }
         isSending = true
-        defer { isSending = false }
+        defer {
+            isSending = false
+            heldResult = nil
+        }
 
         let id = UUID().uuidString.lowercased()
         let message = try UserContent.message(for: input, uuid: id)
-        try await apply(settings)
-        guard !isDead else { throw await connection.exitError() }
+        do {
+            try await apply(settings)
+            guard !isDead else { throw await connection.exitError() }
+        } catch {
+            if let heldResult { finishTurn(heldResult) }
+            throw error
+        }
 
-        translator.beginTurn()
-        turn = Turn(id: id)
+        if turn == nil { beginTurn() }
+        // An interrupt aimed at the CLI's own turn does not apply to this message.
+        turn?.interruptTimer?.cancel()
+        turn?.isInterrupted = false
+        turn?.messageID = id
         connection.send(message)
     }
 
     func interrupt() async {
-        guard let id = turn?.id, turn?.isInterrupted == false else { return }
+        guard let number = turn?.number, turn?.isInterrupted == false else { return }
         turn?.isInterrupted = true
         turn?.interruptTimer = Task { [weak self, interruptTimeout] in
             try await Task.sleep(for: interruptTimeout)
-            await self?.abandon(turn: id)
+            await self?.abandon(turn: number)
         }
         connection.post(["subtype": "interrupt"])
     }
 
     func respond(to requestID: String, with decision: ApprovalDecision) async {
-        guard let prompt = prompts.removeValue(forKey: requestID) else { return }
+        guard let prompt = prompts.removeValue(forKey: requestID)?.prompt else { return }
         reply(to: requestID, with: prompt.response(to: decision))
         applied.mode = prompt.resultingMode(of: decision) ?? applied.mode
         continuation.yield(.approvalResolved(id: requestID))
@@ -127,6 +143,7 @@ actor ClaudeSession: AgentSession {
     func close() async {
         guard !isDead else { return }
         finishTurn(TurnResult(status: .interrupted))
+        finishSession()
         isDead = true
         continuation.finish()
         connection.terminate()
@@ -158,13 +175,22 @@ actor ClaudeSession: AgentSession {
             handleResult(message)
         default:
             track(message)
+            // The CLI announces every turn; one we did not ask for is its own, e.g. to report on a
+            // background agent.
+            if message["type"].string == "system", message["subtype"].string == "init",
+               turn == nil, !isSending {
+                beginTurn()
+                continuation.yield(.turnStarted)
+            }
             yield(translator.handle(message))
         }
     }
 
     /// Follows state the CLI reports outside the transcript.
     private func track(_ message: JSON) {
-        if message["isReplay"].bool == true, message["uuid"].string == turn?.id { turn?.isTakenUp = true }
+        if message["isReplay"].bool == true, let id = message["uuid"].string, id == turn?.messageID {
+            turn?.isTakenUp = true
+        }
         if message["type"].string == "system", let mode = message["permissionMode"].string {
             applied.mode = mode
         }
@@ -197,10 +223,14 @@ actor ClaudeSession: AgentSession {
             ])
             return
         }
-        prompts[requestID] = prompt
         let itemID = prompt.toolUseID.flatMap { translator.contains(call: $0) ? $0 : nil }
         if let itemID { yield(translator.setStatus(.awaitingApproval, ofCall: itemID)) }
-        continuation.yield(.approvalRequested(prompt.approvalRequest(directory: directory, itemID: itemID)))
+        let approval = prompt.approvalRequest(
+            directory: directory, itemID: itemID,
+            subagentID: prompt.agentID.flatMap { translator.subagentID(forAgent: $0) }
+        )
+        prompts[requestID] = (prompt, approval)
+        continuation.yield(.approvalRequested(approval))
     }
 
     private func reply(to requestID: String, with response: JSON) {
@@ -211,7 +241,7 @@ actor ClaudeSession: AgentSession {
     }
 
     private func withdraw(_ requestID: String?) {
-        guard let requestID, let prompt = prompts.removeValue(forKey: requestID) else { return }
+        guard let requestID, let prompt = prompts.removeValue(forKey: requestID)?.prompt else { return }
         continuation.yield(.approvalResolved(id: requestID))
         if let call = prompt.toolUseID { yield(translator.setStatus(.running, ofCall: call)) }
     }
@@ -222,35 +252,65 @@ actor ClaudeSession: AgentSession {
         }
         defer { Task { await publishContextAndTitle() } }
         guard let turn else { return }
-        // The CLI starts turns of its own to report background tasks. A message sent meanwhile is
-        // either folded into that turn, whose result is then ours, or queued for the next one.
-        if message["origin"]["kind"].string == "task-notification", !turn.isTakenUp { return }
-        finishTurn(TurnOutcome.result(from: message, wasInterrupted: turn.isInterrupted))
+        let result = TurnOutcome.result(from: message, wasInterrupted: turn.isInterrupted)
+        if turn.messageID == nil {
+            guard !isSending else {
+                heldResult = result
+                return
+            }
+        } else if let origin = message["origin"]["kind"].string, origin != "human",
+                  !turn.isTakenUp, !turn.isInterrupted {
+            // The CLI's own turn ended with our message still queued; the next result is ours.
+            return
+        }
+        finishTurn(result)
     }
 
-    // MARK: Turn end
+    // MARK: Turns
+
+    private func beginTurn() {
+        translator.beginTurn()
+        turnCount += 1
+        turn = Turn(number: turnCount)
+    }
 
     private func finishTurn(_ result: TurnResult) {
         guard let turn else { return }
         self.turn = nil
         turn.interruptTimer?.cancel()
-        // E.g. a background agent still asking: refuse, so the CLI is not left waiting.
-        for (requestID, prompt) in prompts {
-            reply(to: requestID, with: prompt.response(to: .deny(feedback: nil)))
-            continuation.yield(.approvalResolved(id: requestID))
-        }
-        prompts = [:]
         yield(translator.finishTurn())
+
+        // A background agent may still be asking. Anything else is moot, but must be answered so the
+        // CLI is not left waiting.
+        var waiting: [ApprovalRequest] = []
+        for (requestID, entry) in prompts {
+            if let agent = entry.request.subagentID, translator.isRunningInBackground(agent) {
+                waiting.append(entry.request)
+            } else {
+                reply(to: requestID, with: entry.prompt.response(to: .deny(feedback: nil)))
+                prompts[requestID] = nil
+                continuation.yield(.approvalResolved(id: requestID))
+            }
+        }
         continuation.yield(.item(TranscriptItem(
             id: "turn:\(UUID().uuidString)", timestamp: Date(),
             content: .turnEnd(TurnSummary(status: result.status, durationMs: result.durationMs))
         )))
         continuation.yield(.turnFinished(result))
+        // The app forgets pending approvals when a turn ends, so these are announced again.
+        for request in waiting { continuation.yield(.approvalRequested(request)) }
+    }
+
+    /// Nothing survives the process: background agents and their prompts end with it.
+    private func finishSession() {
+        for requestID in prompts.keys { continuation.yield(.approvalResolved(id: requestID)) }
+        prompts = [:]
+        yield(translator.finishSession())
     }
 
     /// The CLI ignored an interrupt; only killing it stops the turn.
-    private func abandon(turn id: String) async {
-        guard turn?.id == id else { return }
+    private func abandon(turn number: Int) async {
+        guard turn?.number == number else { return }
         await close()
     }
 
@@ -263,6 +323,7 @@ actor ClaudeSession: AgentSession {
                 ? TurnResult(status: .interrupted)
                 : TurnResult(status: .failed, error: error))
         }
+        finishSession()
         continuation.finish()
         await onEnd()
     }

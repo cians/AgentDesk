@@ -38,7 +38,13 @@ codesign --force --sign "${identity:--}" --timestamp=none "$app"
 
 echo "Built $PWD/$app ($configuration)"
 if $install; then
-    osascript -e 'quit app id "dev.agentdesk.AgentDesk"' > /dev/null 2>&1 || true
+    installed=/Applications/AgentDesk.app/Contents/MacOS/AgentDesk
+    if pgrep -f "^$installed" > /dev/null; then
+        osascript -e 'quit app id "dev.agentdesk.AgentDesk"' > /dev/null 2>&1 || true
+        for _ in {1..50}; do pgrep -f "^$installed" > /dev/null || break; sleep 0.2; done
+        # It asks before interrupting running sessions; the answer may have been no.
+        if pgrep -f "^$installed" > /dev/null; then echo "AgentDesk is still running; not installed." >&2; exit 1; fi
+    fi
     rm -rf /Applications/AgentDesk.app
     cp -R "$app" /Applications/
     app=/Applications/AgentDesk.app

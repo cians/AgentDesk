@@ -1,8 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <g stroke="#d97757" stroke-width="21" stroke-linecap="round">
-    <path d="M333 443V407M333 589V553M279 498H243M423 498H387"/>
-    <path d="M371.200 459.800L396.600 434.400M294.800 536.200L269.400 561.600M294.800 459.800L269.400 434.400M371.200 536.200L396.600 561.600" transform="translate(0 0)"/>
+  <g transform="translate(327 498) scale(0.84)" stroke="#d97757" stroke-width="24" stroke-linecap="round">
+    <path d="M0 -91V-34M0 91V34M-91 0H-34M91 0H34M64 -64L24 -24M-64 64L-24 24M-64 -64L-24 -24M64 64L24 24"/>
   </g>
-  <path fill="none" stroke="#1f2430" stroke-width="20" stroke-linejoin="round" d="M512 412l75 43v86l-75 43-75-43v-86zM512 412v86M587 541l-75-43M437 541l75-43"/>
-  <path fill="#5a7df5" d="M691 404c0 60-34 94-94 94 60 0 94 34 94 94 0-60 34-94 94-94-60 0-94-34-94-94z"/>
+  <path fill="none" stroke="#1f2430" stroke-width="20" stroke-linejoin="round" transform="translate(512 498) scale(0.92) translate(-512 -498)" d="M512 412l75 43v86l-75 43-75-43v-86zM512 412v86M587 541l-75-43M437 541l75-43"/>
+  <path fill="#5a7df5" transform="translate(6 0)" d="M691 404c0 60-34 94-94 94 60 0 94 34 94 94 0-60 34-94 94-94-60 0-94-34-94-94z"/>
 </svg>

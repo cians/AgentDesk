@@ -71,7 +71,7 @@ actor SessionStore {
             .max { $0.1 < $1.1 }?.0
     }
 
-    private nonisolated func projectDirectories() -> [URL] {
+    nonisolated func projectDirectories() -> [URL] {
         (try? FileManager.default.contentsOfDirectory(at: projectsDirectory, includingPropertiesForKeys: nil)) ?? []
     }
 

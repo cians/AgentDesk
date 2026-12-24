@@ -76,6 +76,14 @@ enum SampleSession {
     更多背景可以看 https://developer.apple.com/documentation/foundation/nscache 。
     """
 
+    private static func agents(
+        _ id: String, _ agents: [Subagent], title: String = "派出子 Agent", output: String? = nil
+    ) -> TranscriptItem {
+        Make.item(id, .tool(ToolCall(
+            kind: .agent, name: "Task", title: title, output: output, status: .completed, subagents: agents
+        )))
+    }
+
     static func items(image: String) -> [TranscriptItem] {
         let now = Date()
         let longPrompt = "天气应用在列表里滚动时会反复请求网络，帮我查一下原因并修好。\n\n补充信息：\n" +
@@ -98,6 +106,9 @@ enum SampleSession {
             Make.tool("t4", .edit, created.path, changes: [created]),
             Make.tool("t5", .command, "swift test --filter ForecastStoreTests",
                       output: "Building for debugging...\n✔ Test expiredEntriesAreFetchedAgain() passed\n", duration: 42_000),
+            agents("s1", [
+                Subagent(id: "docs", title: "在后台核对缓存过期策略的官方文档", role: "Explore", status: .running),
+            ]),
             Make.item("n1", .notice(Notice(level: .info, text: "上下文已自动压缩"))),
             Make.assistant("a1", answer),
             Make.turnEnd("e1", ms: 84_000),
@@ -115,7 +126,13 @@ enum SampleSession {
             Make.assistant("a2", "好的，我先确认现有的过期逻辑。"),
             Make.tool("t7", .web, "Swift Date timeIntervalSinceNow"),
             Make.tool("t8", .mcp, "docs.lookup", duration: 1_400),
-            Make.tool("t9", .agent, "检查所有调用 isExpired 的地方"),
+            agents("t9", [
+                Subagent(id: "calls", title: "检查所有调用 isExpired 的地方，并确认没有遗漏的边界情况", role: "Explore", status: .running),
+                Subagent(id: "tests", title: "补充过期测试", role: "general-purpose", status: .completed),
+                Subagent(id: "lint", title: "运行代码检查", status: .failed),
+                Subagent(id: "old", title: "旧方案调研", role: "Plan", status: .cancelled),
+            ], output: "4 agents started"),
+            agents("w1", [Subagent(id: "tests", title: "补充过期测试", status: .completed)], title: "等待子 Agent"),
             Make.assistant("a3", "接下来修改并验证。"),
             Make.tool("t10", .command, "swift build", status: .failed, output: "error: missing argument\n"),
             Make.tool("t11", .command, "rm -rf .build", status: .declined),

@@ -34,8 +34,8 @@ struct RootView: View {
 
     private func perform(_ action: TranscriptAction, isInPanel: Bool) {
         switch action {
-        case .openURL(let url): NSWorkspace.shared.open(url)
-        case .openFile(let path, _): NSWorkspace.shared.open(URL(filePath: path))
+        case .openURL(let url): LinkOpener.open(url)
+        case .openFile(let path, _): LinkOpener.openFile(at: path)
         case .openSubagent(let id): app.currentConversation?.subagents.open(id, nested: isInPanel)
         }
     }

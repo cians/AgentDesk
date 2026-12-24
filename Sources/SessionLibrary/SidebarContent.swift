@@ -13,6 +13,12 @@ public struct SidebarContent: Sendable, Hashable {
         public var projectPath: String?
 
         public var id: SessionKey { session.key }
+
+        fileprivate func moved(to projectPath: String) -> Row {
+            var row = self
+            row.projectPath = projectPath
+            return row
+        }
     }
 
     public struct Project: Identifiable, Sendable, Hashable {
@@ -38,12 +44,14 @@ public struct SidebarContent: Sendable, Hashable {
     /// - Parameters:
     ///   - query: Case- and diacritic-insensitive title/project filter; empty shows everything.
     ///   - selected: Never filtered out as "automated", so the open session cannot vanish.
+    ///   - openProjects: How many of the most recent projects are unfolded unless the user decided.
     public static func build(
         sessions: [SessionSummary],
         state: LibraryState,
         resolver: ProjectResolver,
         query: String = "",
-        selected: SessionKey? = nil
+        selected: SessionKey? = nil,
+        openProjects: Int = 4
     ) -> SidebarContent {
         let overlays = ProjectOverlays(state.projects)
         var content = SidebarContent()
@@ -89,6 +97,19 @@ public struct SidebarContent: Sendable, Hashable {
             }
         }
 
+        let owners = enclosingProjects(
+            of: Array(rowsByProject.keys),
+            isRepository: resolver.isRepository,
+            isIndependent: { overlays.find($0).value.isAdded }
+        )
+        for (path, owner) in owners {
+            let moved = (rowsByProject.removeValue(forKey: path) ?? []).map { $0.moved(to: owner) }
+            rowsByProject[owner, default: []] += moved
+        }
+        content.pinned = content.pinned.map { row in
+            row.projectPath.flatMap { owners[$0] }.map(row.moved) ?? row
+        }
+
         let names = displayNames(for: Array(rowsByProject.keys))
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
         func matches(_ row: Row) -> Bool {
@@ -109,12 +130,65 @@ public struct SidebarContent: Sendable, Hashable {
             return Project(
                 path: path,
                 name: names[path] ?? path,
-                isCollapsed: terms.isEmpty && overlay.isCollapsed,
+                isCollapsed: terms.isEmpty && overlay.isCollapsed == true,
                 rows: shown
             )
         }
         .sorted(by: precedes)
+        if terms.isEmpty {
+            for index in content.projects.indices.dropFirst(openProjects) {
+                let project = content.projects[index]
+                guard overlays.find(project.path).value.isCollapsed == nil,
+                      !project.rows.contains(where: { $0.id == selected })
+                else { continue }
+                content.projects[index].isCollapsed = true
+            }
+        }
         return content
+    }
+
+    /// Without Git, every sub-directory an agent was started in would become a project of its own.
+    /// Such directories belong to the project around them, unless the user added them.
+    ///
+    /// Directories that hold repositories, like `~/Projects`, are places where projects live and
+    /// not projects around them, even if somebody once started an agent there.
+    private static func enclosingProjects(
+        of paths: [String], isRepository: (String) -> Bool, isIndependent: (String) -> Bool
+    ) -> [String: String] {
+        let sorted = paths.compactMap { path in DirectoryPath(path).map { (path, $0) } }
+            .sorted { $0.1.folded.count < $1.1.folded.count }
+        var pathsByKey: [[String]: String] = [:]
+        for (path, directory) in sorted { pathsByKey[directory.folded] = path }
+
+        func enclosing(_ directory: DirectoryPath) -> String? {
+            var components = directory.folded
+            while components.count > 1 {
+                components.removeLast()
+                if let path = pathsByKey[components] { return path }
+            }
+            return nil
+        }
+
+        var parents: [String: String] = [:]
+        var children: [String: Set<String>] = [:]
+        var containers: Set<String> = []
+        for (path, directory) in sorted {
+            guard let parent = enclosing(directory) else { continue }
+            parents[path] = parent
+            let depth = DirectoryPath(parent)?.folded.count ?? 0
+            children[parent, default: []].insert(directory.folded[depth])
+            if isRepository(path) { containers.insert(parent) }
+        }
+        for (parent, names) in children where names.count > 5 { containers.insert(parent) }
+
+        var owners: [String: String] = [:]
+        for (path, _) in sorted {
+            guard let parent = parents[path], !containers.contains(parent), !isIndependent(path),
+                  !isRepository(path)
+            else { continue }
+            owners[path] = owners[parent] ?? parent
+        }
+        return owners
     }
 
     private static func newestByKey(_ sessions: [SessionSummary]) -> [SessionSummary] {

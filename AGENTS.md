@@ -13,6 +13,7 @@ Read `docs/ARCHITECTURE.md` first, and `docs/PROTOCOLS.md` before touching a pro
 | Unit tests | `swift test` |
 | One suite | `swift test --filter ClaudeProviderTests` |
 | Build and open the app | `Scripts/build-app.sh --run` |
+| Drive a debug build from scripts | `Scripts/adctl DIR launch [--mock]`, then `snapshot`, `click`, `send`, … |
 | Tests against the real CLIs | `AGENTDESK_LIVE=1 swift test --filter Live` (consumes the user's quota) |
 
 ## Rules
@@ -25,6 +26,9 @@ Read `docs/ARCHITECTURE.md` first, and `docs/PROTOCOLS.md` before touching a pro
   a non-goal; the picker offers other families only for new sessions.
 - **No third-party Swift packages.** Vendored JavaScript for the transcript lives in
   `Sources/TranscriptUI/Web/vendor` with its licence and version.
+- **UI changes are checked by looking at them.** `adctl` runs the app in the background, out of the
+  user's way, with its state in a directory of your choice. `--mock` needs no accounts. Quit the
+  instance when you are done.
 - **Live tests cost the user money.** Unit tests replay recorded sessions through
   `ScriptedTransport`. Fixtures must not contain personal data.
 

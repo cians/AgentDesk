@@ -81,13 +81,25 @@
     changes.forEach((change) => parts.push(diff(change, `tool:${call.id}:${change.path}`, true)));
     // A successful edit's output only repeats what the diff shows.
     if (call.output && !(changes.length && call.status === "completed")) {
-      parts.push(textBlock("输出", outputText(call.output), "output"));
+      parts.push(outputBlock(call.output));
     }
     if (call.exitCode !== undefined && call.exitCode !== null) {
       parts.push(h("div", { class: `exit-code${call.exitCode ? " failed" : ""}` }, `退出码 ${call.exitCode}`));
     }
     if (!parts.length) parts.push(h("div", { class: "explanation full-title" }, call.title || call.name || ""));
     return h("div", { class: "detail" }, parts);
+  }
+
+  const outputBlock = (output) => textBlock("输出", outputText(output), "output");
+
+  // Replaces the text of a shown output, keeping the reader's place in it.
+  function updateOutput(element, output) {
+    const code = element.querySelector(".code-block.output code");
+    const box = code.parentElement;
+    const following = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+    code.textContent = outputText(output);
+    code.closest(".code-block").querySelector("[data-copy]").adCopy = code.textContent;
+    if (following) box.scrollTop = box.scrollHeight;
   }
 
   // Everything the detail view shows apart from streamed output.
@@ -115,14 +127,10 @@
       },
       patch(element) {
         element.className = `tool ${call.status}`;
-        const output = element.querySelector(".code-block.output code");
-        // Streaming output only replaces the text, keeping the reader's place in it.
-        if (open && element.adOpen && output && element.adShape === shape(call) + full) {
-          const box = output.parentElement;
-          const following = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
-          output.textContent = outputText(call.output);
-          output.closest(".code-block").querySelector("[data-copy]").adCopy = output.textContent;
-          if (following) box.scrollTop = box.scrollHeight;
+        const hasOutput = element.querySelector(".code-block.output code");
+        // Streaming output only replaces the text.
+        if (open && element.adOpen && hasOutput && element.adShape === shape(call) + full) {
+          updateOutput(element, call.output);
         } else {
           fill(element);
         }
@@ -202,5 +210,5 @@
     return element;
   }
 
-  AD.tools = { toolBlock, diff, lineCounts, kindOf };
+  AD.tools = { toolBlock, diff, lineCounts, kindOf, outputBlock, updateOutput };
 })();

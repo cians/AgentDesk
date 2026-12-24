@@ -36,6 +36,8 @@ final class AppModel {
     var newSessionSettings = TurnSettings()
     var newSessionProvider = ProviderID.claude
     var newSessionDraft = Draft()
+    /// Counts explicit requests to start typing, e.g. ⌘N on the new-session page itself.
+    private(set) var focusRequests = 0
     /// A problem that does not belong to a conversation.
     var alert: String?
 
@@ -184,6 +186,7 @@ final class AppModel {
     }
 
     func showNewSession(project: String? = nil) {
+        focusRequests += 1
         startingConversation = nil
         selection = .newSession(project: project)
         currentConversationChanged()
@@ -435,7 +438,8 @@ final class AppModel {
     }
 
     func toggleProject(_ path: String) {
-        updateLibrary { $0[project: path].isCollapsed.toggle() }
+        guard let project = sidebar.projects.first(where: { $0.path == path }) else { return }
+        updateLibrary { $0[project: path].isCollapsed = !project.isCollapsed }
     }
 
     // MARK: Preferences

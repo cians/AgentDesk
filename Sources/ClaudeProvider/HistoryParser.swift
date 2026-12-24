@@ -3,11 +3,17 @@ import Foundation
 
 /// Turns the records of a session file into a transcript.
 struct HistoryParser {
+    /// Set when reading the transcript of a sub-agent, which has no turns of its own.
+    private let subagentID: Subagent.ID?
     private var transcript = TranscriptBuffer()
     private var seenRecords: Set<String> = []
     /// Content blocks met so far per API message, which numbers them like the live stream does.
     private var blockCounts: [String: Int] = [:]
     private var planCalls: Set<String> = []
+    private var planID: String?
+    /// Agent ID → the `tool_use` ID of the call that started the agent.
+    private var agentCalls: [String: String] = [:]
+    private var didReplyEndTurn = false
     private var startTimes: [String: Date] = [:]
     private var turn: Turn?
     /// Where the transcript stood before the prompt that follows a given record, for rewinds.
@@ -20,10 +26,10 @@ struct HistoryParser {
         var id: String
         var startedAt: Date?
         var endedAt: Date?
-        var planID: String?
         var wasInterrupted = false
         var didFail = false
-        var hasContent = true
+        /// Length of the transcript when the turn began; a turn that added nothing is not closed.
+        var firstItem: Int
     }
 
     private struct BranchPoint {
@@ -36,25 +42,41 @@ struct HistoryParser {
         var tokens: Int
     }
 
-    static func parse(_ data: Data, windows: ContextWindows) -> SessionHistory {
-        var parser = HistoryParser()
+    /// - Parameters:
+    ///   - subagents: What is recorded about the agents started from this transcript.
+    ///   - subagentID: Set when the data is the transcript of that sub-agent.
+    ///   - isFinished: That sub-agent is done, so whatever it left open will stay so.
+    static func parse(
+        _ data: Data, windows: ContextWindows, subagents: [String: SubagentFile] = [:],
+        subagentID: Subagent.ID? = nil, isFinished: Bool = true
+    ) -> SessionHistory {
+        var parser = HistoryParser(subagentID: subagentID)
         for line in data.jsonLines where line.mayBeMessageRecord {
             // JSONSerialization leaves autoreleased objects behind for every line.
             autoreleasepool {
                 if let record = try? JSON(parsing: line) { parser.add(record) }
             }
         }
-        return parser.finish(windows: windows)
+        return parser.finish(windows: windows, subagents: subagents, isFinished: isFinished)
+    }
+
+    private var isSubagent: Bool { subagentID != nil }
+
+    private init(subagentID: Subagent.ID?) {
+        self.subagentID = subagentID
     }
 
     private mutating func add(_ record: JSON) {
-        guard record["isSidechain"].bool != true else { return }
+        guard isSubagent || record["isSidechain"].bool != true else { return }
         if let uuid = record["uuid"].string, !seenRecords.insert(uuid).inserted { return }
         switch record["type"].string {
         case "user": addUser(record)
         case "assistant": addAssistant(record)
         case "system" where record["subtype"].string == "compact_boundary": addCompaction(record)
         case "system" where record["subtype"].string == "local_command": addCommandOutput(record)
+        // A completion that arrived while a turn was running is stored as a queued command.
+        case "attachment" where record["attachment"]["type"].string == "queued_command":
+            addNotification(record["attachment"]["prompt"].string)
         default: break
         }
     }
@@ -74,7 +96,12 @@ struct HistoryParser {
             markActivity(at: timestamp)
             return
         }
-        guard let prompt = TypedPrompt(record: record) else { return }
+        if firstText?.hasPrefix("<task-notification>") == true {
+            startOwnTurn(after: record, at: timestamp)
+            addNotification(firstText)
+            return
+        }
+        guard let prompt = TypedPrompt(record: record, inSubagent: isSubagent) else { return }
 
         let parent = record["parentUuid"].string ?? ""
         if let point = branchPoints[parent] {
@@ -86,13 +113,43 @@ struct HistoryParser {
         closeTurn()
         branchPoints[parent] = BranchPoint(itemCount: transcript.items.count, reply: lastReply)
 
-        let id = record["uuid"].string ?? "prompt:\(transcript.items.count)"
+        let isFirstInstruction = firstPrompt == nil
+        let id = subagentID.flatMap { isFirstInstruction ? TypedPrompt.subagentPromptID($0) : nil }
+            ?? record["uuid"].string ?? "prompt:\(transcript.items.count)"
         firstPrompt = firstPrompt ?? prompt.text
+        let firstItem = transcript.items.count
         transcript.upsert(TranscriptItem(
             id: id, timestamp: timestamp,
             content: .user(UserMessage(text: prompt.text, attachments: prompt.attachments))
         ))
-        turn = Turn(id: id, startedAt: timestamp, endedAt: timestamp)
+        turn = Turn(id: id, startedAt: timestamp, endedAt: timestamp, firstItem: firstItem)
+        planID = nil
+        didReplyEndTurn = false
+    }
+
+    /// Reports the end of a background task.
+    private mutating func addNotification(_ text: String?) {
+        guard let text, text.hasPrefix("<task-notification>") else { return }
+        func element(_ tag: String) -> String? {
+            guard let opening = text.range(of: "<\(tag)>"),
+                  let closing = text.range(of: "</\(tag)>", range: opening.upperBound..<text.endIndex)
+            else { return nil }
+            return String(text[opening.upperBound..<closing.lowerBound])
+        }
+        guard let status = ToolMapping.agentStatus(element("status")),
+              let id = element("tool-use-id") ?? element("task-id").flatMap({ agentCalls[$0] })
+        else { return }
+        updateCall(id) { ToolMapping.updateAgent(of: &$0, status: status, report: element("result")) }
+    }
+
+    /// A notification that finds the previous turn over starts a turn of the CLI's own.
+    private mutating func startOwnTurn(after record: JSON, at timestamp: Date?) {
+        guard !isSubagent, didReplyEndTurn || turn?.wasInterrupted == true else { return }
+        closeTurn()
+        didReplyEndTurn = false
+        let id = record["uuid"].string ?? "notification:\(transcript.items.count)"
+        turn = Turn(id: id, startedAt: timestamp, endedAt: timestamp, firstItem: transcript.items.count)
+        planID = nil
     }
 
     private mutating func addAssistant(_ record: JSON) {
@@ -102,6 +159,7 @@ struct HistoryParser {
         let isSynthetic = message["model"].string == "<synthetic>"
         markActivity(at: timestamp)
         turn?.didFail = record["isApiErrorMessage"].bool == true
+        didReplyEndTurn = message["stop_reason"].string != "tool_use"
 
         for block in message["content"].array ?? [] {
             let index = blockCounts[messageID, default: 0]
@@ -139,26 +197,34 @@ struct HistoryParser {
         guard let id = block["id"].string, let name = block["name"].string else { return }
         if let plan = ToolMapping.plan(from: block["input"]) {
             planCalls.insert(id)
-            let planID = turn?.planID ?? id
-            if turn != nil { turn?.planID = planID }
+            let planID = planID ?? id
+            self.planID = planID
             transcript.upsert(TranscriptItem(id: planID, timestamp: timestamp, content: .plan(plan)))
         } else {
             startTimes[id] = timestamp
             transcript.upsert(TranscriptItem(
-                id: id, timestamp: timestamp, content: .tool(ToolMapping.call(name: name, input: block["input"]))
+                id: id, timestamp: timestamp,
+                content: .tool(ToolMapping.call(id: id, name: name, input: block["input"]))
             ))
         }
     }
 
     private mutating func apply(_ result: ToolResult, at timestamp: Date?) {
         if result.text.hasPrefix(TypedPrompt.interruptionMarker) { turn?.wasInterrupted = true }
-        guard !planCalls.contains(result.id), var item = transcript[result.id],
-              case .tool(var call) = item.content
-        else { return }
-        ToolMapping.complete(&call, with: result)
-        if let start = startTimes[result.id], let timestamp {
-            call.durationMs = Int(timestamp.timeIntervalSince(start) * 1_000)
+        guard !planCalls.contains(result.id) else { return }
+        if let agentID = result.structured["agentId"].string { agentCalls[agentID] = result.id }
+        let startedAt = startTimes[result.id]
+        updateCall(result.id) { call in
+            ToolMapping.complete(&call, with: result)
+            if let start = startedAt, let timestamp {
+                call.durationMs = Int(timestamp.timeIntervalSince(start) * 1_000)
+            }
         }
+    }
+
+    private mutating func updateCall(_ id: String, _ change: (inout ToolCall) -> Void) {
+        guard var item = transcript[id], case .tool(var call) = item.content else { return }
+        change(&call)
         item.content = .tool(call)
         transcript.upsert(item)
     }
@@ -192,11 +258,10 @@ struct HistoryParser {
 
     private mutating func markActivity(at timestamp: Date?) {
         if let timestamp { turn?.endedAt = timestamp }
-        turn?.hasContent = true
     }
 
     private mutating func closeTurn() {
-        guard let turn, turn.hasContent else { return }
+        guard !isSubagent, let turn, transcript.items.count > turn.firstItem else { return }
         let duration = turn.startedAt.flatMap { start in
             turn.endedAt.map { Int($0.timeIntervalSince(start) * 1_000) }
         }
@@ -208,11 +273,25 @@ struct HistoryParser {
         self.turn = nil
     }
 
-    private mutating func finish(windows: ContextWindows) -> SessionHistory {
+    private mutating func finish(
+        windows: ContextWindows, subagents: [String: SubagentFile], isFinished: Bool
+    ) -> SessionHistory {
+        let isSettled = isFinished || turn?.wasInterrupted == true
         closeTurn()
         let items = transcript.items.map { item in
-            guard case .tool(var call) = item.content, !call.status.isFinished else { return item }
-            call.status = .cancelled
+            guard case .tool(var call) = item.content else { return item }
+            if isSettled, !call.status.isFinished { call.status = .cancelled }
+            if let agent = call.subagents.first {
+                let recorded = subagents[agent.id]
+                call.subagents[0].modelID = agent.modelID ?? recorded?.model
+                if !agent.status.isFinished {
+                    if recorded?.isFinished == true {
+                        call.subagents[0].status = .completed
+                    } else if isSettled {
+                        call.subagents[0].status = .cancelled
+                    }
+                }
+            }
             var item = item
             item.content = .tool(call)
             return item

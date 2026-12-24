@@ -48,6 +48,8 @@ UI, and the other way round.
 `ProjectResolver` maps a session's directory to a project. Sessions in the clients' own scratch
 locations (`~/Documents/Codex/<date>/…`, Claude's `scratch-workspaces`, temp directories, the home
 directory) have no project. Sub-directories of a Git repository belong to the repository.
+`SidebarContent` also folds sub-directories of a project without Git into that project; directories
+that hold repositories (`~/Projects`) do not count as projects around them.
 
 Headless runs (`claude -p` jobs, evaluations in temp directories) are flagged `isAutomated` and
 hidden unless the user asks for them.

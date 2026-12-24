@@ -162,7 +162,8 @@
       if (Object.hasOwn(outcomes, status)) outcomes[status] += 1;
       // What was refused or stopped did not happen, so it is not counted as done.
       if (status === "declined" || status === "cancelled") continue;
-      const kind = AD.tools.kindOf(item.data);
+      // A call grouped despite having agents only addressed ones already listed.
+      const kind = AD.agents.of(item).length ? "other" : AD.tools.kindOf(item.data);
       if (!counts.has(kind)) counts.set(kind, new Set());
       const paths = kind === "edit" || kind === "read"
         ? (item.data.fileChanges?.length ? item.data.fileChanges.map((change) => change.path) : [item.data.title])
@@ -194,6 +195,21 @@
     };
   }
 
+  // Which call gets the row of each agent: the first of the turn to mention it.
+  function introductions(items) {
+    const seen = new Set();
+    const introduced = new Map();
+    for (const item of items) {
+      const fresh = [];
+      for (const { id } of AD.agents.of(item)) {
+        if (!seen.has(id)) fresh.push(id);
+        seen.add(id);
+      }
+      if (fresh.length) introduced.set(item.id, fresh);
+    }
+    return introduced;
+  }
+
   function groupBlock(items, rev, openByDefault) {
     const key = `group:${items[0].id}`;
     const open = AD.isOpen(key, openByDefault);
@@ -218,24 +234,33 @@
     };
   }
 
-  // Consecutive tool calls and reasoning fold into one summary row.
-  function grouped(items, rev, openNewest) {
+  // Consecutive tool calls and reasoning fold into one summary row; calls that introduce agents
+  // stay out of it.
+  function grouped(items, rev, openNewest, introduced) {
+    const folds = (item) => isWork(item) && !introduced.has(item.id);
     const segments = [];
     for (const item of items) {
       const last = segments.at(-1);
-      if (isWork(item) && last && isWork(last[0])) last.push(item);
+      if (folds(item) && last && folds(last[0])) last.push(item);
       else segments.push([item]);
     }
-    const newest = segments.findLast((segment) => isWork(segment[0]));
+    const newest = segments.findLast((segment) => folds(segment[0]));
     return segments.flatMap((segment) => {
       if (segment.length > 1 && segment.filter(isFinished).length > 1) {
         return [groupBlock(segment, rev, openNewest && segment === newest)];
       }
-      return segment.filter((item) => BUILDERS[item.type]).map((item) => BUILDERS[item.type](item, rev(item)));
+      return segment.flatMap((item) => {
+        const agents = introduced.get(item.id);
+        if (agents) {
+          return agents.map((id, index) =>
+            AD.agents.callBlock(item, rev(item), id, index === 0 ? item.data.output : null));
+        }
+        return BUILDERS[item.type] ? [BUILDERS[item.type](item, rev(item))] : [];
+      });
     });
   }
 
-  function turnHeader(turn, work, rev) {
+  function turnHeader(turn, work, rev, introduced) {
     const key = `turn:${turn.key}`;
     const open = work.length > 0 && AD.isOpen(key);
     const { status, durationMs } = turn.end.data;
@@ -260,11 +285,34 @@
       patch(element) {
         element.firstElementChild.replaceWith(header());
       },
-      children: open ? grouped(work, rev, false) : [],
+      children: open ? grouped(work, rev, false, introduced) : [],
     };
   }
 
-  function filesBlock(turn, rev) {
+  // Keeps the agents of a collapsed turn in sight: they may still be running.
+  function agentsBlock(turn, introduced) {
+    const ids = [...introduced.values()].flat();
+    if (!ids.length) return null;
+    const running = ids.filter(AD.agents.isRunning).length;
+    const header = () => h("div", { class: "files-head" },
+      h("span", null, `子 Agent · ${ids.length} 个`),
+      running > 0 && h("span", null, `${running} 个运行中`));
+    return {
+      key: `agents:${turn.key}`,
+      signature: `${ids.length}:${running}`,
+      create() {
+        const element = h("div", { class: "files agents" }, header(), h("div"));
+        element.adBody = element.lastElementChild;
+        return element;
+      },
+      patch(element) {
+        element.firstElementChild.replaceWith(header());
+      },
+      children: ids.map(AD.agents.listBlock),
+    };
+  }
+
+  function filesBlock(turn) {
     const files = new Map();
     for (const item of turn.items) {
       if (item.type !== "tool" || item.data.status !== "completed") continue;
@@ -318,7 +366,8 @@
     const blocks = [];
     if (turn.user) blocks.push(userBlock(turn.user, rev(turn.user)));
     const items = turn.items.filter(isVisible);
-    const render = (list) => grouped(list, rev, running);
+    const introduced = introductions(items);
+    const render = (list) => grouped(list, rev, running, introduced);
 
     if (turn.end && !running) {
       // The answer is the last run of assistant messages; everything before it was the work.
@@ -327,14 +376,19 @@
       while (start > 0 && items[start - 1].type === "assistant") start -= 1;
       if (!end) start = end = items.length;
       const before = items.slice(0, start);
-      const work = before.filter((item) => !isProblem(item));
-      if (work.length || turn.end.data.status !== "completed") blocks.push(turnHeader(turn, work, rev));
-      blocks.push(...render(before.filter(isProblem)), ...render(items.slice(start, end)), ...render(items.slice(end)));
+      const after = items.slice(end);
+      // Agents introduced after the answer are in the list below, so their calls fold away too.
+      const work = [...before.filter((item) => !isProblem(item)), ...after.filter((item) => introduced.has(item.id))];
+      if (work.length || turn.end.data.status !== "completed") blocks.push(turnHeader(turn, work, rev, introduced));
+      blocks.push(...render(before.filter(isProblem)), ...render(items.slice(start, end)),
+        ...render(after.filter((item) => !introduced.has(item.id))));
+      const agents = agentsBlock(turn, introduced);
+      if (agents) blocks.push(agents);
     } else {
       blocks.push(...render(items));
     }
     if (!running) {
-      const files = filesBlock(turn, rev);
+      const files = filesBlock(turn);
       if (files) blocks.push(files);
     }
     return blocks;

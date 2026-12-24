@@ -29,7 +29,8 @@ public struct LibraryState: Codable, Sendable, Hashable {
         /// Added explicitly, so it stays visible without any session.
         public var isAdded = false
         public var isHidden = false
-        public var isCollapsed = false
+        /// `nil` until the user folds or unfolds the project; then only recent projects are open.
+        public var isCollapsed: Bool?
 
         public init() {}
 
@@ -37,7 +38,7 @@ public struct LibraryState: Codable, Sendable, Hashable {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             isAdded = values.lenient(Bool.self, .isAdded) ?? false
             isHidden = values.lenient(Bool.self, .isHidden) ?? false
-            isCollapsed = values.lenient(Bool.self, .isCollapsed) ?? false
+            isCollapsed = values.lenient(Bool.self, .isCollapsed)
         }
     }
 

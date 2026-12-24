@@ -18,6 +18,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 - `--session-id` lets us choose the ID of a new session (lower-case UUID).
 - `--resume` works from any working directory.
+- `--replay-user-messages` echoes our messages with the `uuid` we gave them. A message sent while the
+  CLI runs a turn of its own can be folded into that turn, whose only `result` then has the origin
+  `task-notification`; the echo tells which turn took the message.
 - `--allow-dangerously-skip-permissions` only makes `bypassPermissions` selectable later.
 - Set `CLAUDE_CODE_ENTRYPOINT=agentdesk`; it is recorded as `entrypoint` in the history.
 - Closing standard input ends the process after the current turn.
@@ -140,7 +143,8 @@ Quirks: commands arrive wrapped in `/bin/zsh -lc "…"`, the readable form is in
 
 Sub-agents are threads of their own (`thread.source.subAgent.thread_spawn` with
 `parent_thread_id`, `agent_nickname`, `agent_role`) and are read with `thread/read` like any other;
-their thread ID is `Subagent.id`. The parent refers to them in two kinds of items:
+their thread ID is `Subagent.id`. `thread/list` leaves their `parentThreadId` empty, `thread/read`
+fills it. The parent refers to them in two kinds of items:
 `collabAgentToolCall` (`tool` `spawnAgent`, `sendInput`, `wait`, `resumeAgent`, `closeAgent`, …;
 `receiverThreadIds`, `prompt`, `model`, `agentsStates[<thread>].status`) and, in other versions,
 `subAgentActivity` (`kind`, `agentThreadId`, `agentPath`). Notifications of a running sub-agent
