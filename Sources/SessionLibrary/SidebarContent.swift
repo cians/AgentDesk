@@ -38,12 +38,14 @@ public struct SidebarContent: Sendable, Hashable {
     /// - Parameters:
     ///   - query: Case- and diacritic-insensitive title/project filter; empty shows everything.
     ///   - selected: Never filtered out as "automated", so the open session cannot vanish.
+    ///   - openProjects: How many of the most recent projects are unfolded unless the user decided.
     public static func build(
         sessions: [SessionSummary],
         state: LibraryState,
         resolver: ProjectResolver,
         query: String = "",
-        selected: SessionKey? = nil
+        selected: SessionKey? = nil,
+        openProjects: Int = 4
     ) -> SidebarContent {
         let overlays = ProjectOverlays(state.projects)
         var content = SidebarContent()
@@ -109,11 +111,20 @@ public struct SidebarContent: Sendable, Hashable {
             return Project(
                 path: path,
                 name: names[path] ?? path,
-                isCollapsed: terms.isEmpty && overlay.isCollapsed,
+                isCollapsed: terms.isEmpty && overlay.isCollapsed == true,
                 rows: shown
             )
         }
         .sorted(by: precedes)
+        if terms.isEmpty {
+            for index in content.projects.indices.dropFirst(openProjects) {
+                let project = content.projects[index]
+                guard overlays.find(project.path).value.isCollapsed == nil,
+                      !project.rows.contains(where: { $0.id == selected })
+                else { continue }
+                content.projects[index].isCollapsed = true
+            }
+        }
         return content
     }
 

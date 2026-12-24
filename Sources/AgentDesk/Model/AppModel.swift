@@ -438,7 +438,8 @@ final class AppModel {
     }
 
     func toggleProject(_ path: String) {
-        updateLibrary { $0[project: path].isCollapsed.toggle() }
+        guard let project = sidebar.projects.first(where: { $0.path == path }) else { return }
+        updateLibrary { $0[project: path].isCollapsed = !project.isCollapsed }
     }
 
     // MARK: Preferences

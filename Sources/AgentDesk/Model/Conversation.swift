@@ -212,7 +212,8 @@ final class Conversation: Identifiable {
         if let error = result.error, !hasErrorNoticeInCurrentTurn { addNotice(.error, error.localizedDescription) }
         runningSince = nil
         lastActivity = .now
-        approvals.removeAll()
+        // Background agents keep working, and asking, after the turn.
+        approvals.removeAll { $0.subagentID.map { subagents.isRunning($0) } != true }
         view?.setRunning(since: nil)
         onChange?(.turnFinished(result))
         if result.status == .completed, !queue.isEmpty { start(queue.removeFirst()) }
@@ -273,8 +274,12 @@ final class Conversation: Identifiable {
             transcript.append(delta, to: itemID)
             view?.append(delta, to: itemID)
         case .approvalRequested(let request):
-            approvals.append(request)
-            onChange?(.approvalRequested)
+            if let index = approvals.firstIndex(where: { $0.id == request.id }) {
+                approvals[index] = request
+            } else {
+                approvals.append(request)
+                onChange?(.approvalRequested)
+            }
         case .approvalResolved(let id):
             approvals.removeAll { $0.id == id }
         case .titleChanged(let title):

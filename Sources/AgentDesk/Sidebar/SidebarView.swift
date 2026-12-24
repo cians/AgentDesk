@@ -8,10 +8,14 @@ struct SidebarView: View {
     @State private var visibleCounts: [String: Int] = [:]
     @State private var renaming: SidebarContent.Row?
     @State private var newTitle = ""
+    @State private var showsAllProjects = false
+    @AppStorage("sidebar.showsProjects") private var showsProjects = true
+    @AppStorage("sidebar.showsUnfiled") private var showsUnfiled = true
     @FocusState private var isSearching: Bool
 
     private static let unfiledSection = ""
-    private static let initialRows = 5
+    private static let initialProjects = 8
+    private static let initialRows = 4
     private static let initialUnfiledRows = 12
 
     var body: some View {
@@ -28,17 +32,9 @@ struct SidebarView: View {
                 }
             }
             Section {
-                ForEach(app.sidebar.projects) { project in
-                    ProjectRow(project: project)
-                    if !project.isCollapsed {
-                        rows(project.rows, section: project.path, limit: Self.initialRows, indent: 22)
-                    }
-                }
-                if app.sidebar.projects.isEmpty { placeholder("还没有项目") }
+                if showsProjects || isFiltering { projects }
             } header: {
-                HStack {
-                    Text("项目").font(Theme.sidebarHeader)
-                    Spacer()
+                SectionHeader(title: "项目", isExpanded: $showsProjects) {
                     Button("添加项目", systemImage: "folder.badge.plus") { ProjectPanel.present(app) }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.quietIcon)
@@ -46,17 +42,24 @@ struct SidebarView: View {
                 }
             }
             Section {
-                rows(app.sidebar.unfiled, section: Self.unfiledSection, limit: Self.initialUnfiledRows, indent: 0)
-                if app.sidebar.unfiled.isEmpty { placeholder("还没有无目录的会话") }
+                if showsUnfiled || isFiltering {
+                    rows(app.sidebar.unfiled, section: Self.unfiledSection, limit: Self.initialUnfiledRows, indent: 0)
+                    if app.sidebar.unfiled.isEmpty { placeholder("还没有无目录的会话") }
+                }
             } header: {
-                Text("会话").font(Theme.sidebarHeader)
+                SectionHeader(title: "会话", isExpanded: $showsUnfiled) {
+                    Button("新建无目录会话", systemImage: "square.and.pencil") { app.showNewSession() }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.quietIcon)
+                        .help("新建不使用项目目录的会话（⌘N）")
+                }
             }
         }
         .listStyle(.sidebar)
-        .font(Theme.sidebarFont)
+        // Small rows, but with type and height of our own: the system's 11 pt is hard to read, and
+        // its medium rows show too few sessions.
         .environment(\.sidebarRowSize, .small)
-        .environment(\.defaultMinListRowHeight, 31)
-        .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter() }
+        .safeAreaBar(edge: .bottom, spacing: 0) { SidebarFooter() }
         .focusedSceneValue(\.focusSearch) { isSearching = true }
         .alert("重命名会话", isPresented: isRenaming, presenting: renaming) { row in
             TextField("标题", text: $newTitle)
@@ -65,6 +68,29 @@ struct SidebarView: View {
         } message: { _ in
             Text("只在 AgentDesk 中生效。留空恢复客户端里的标题。")
         }
+    }
+
+    private var isFiltering: Bool { !app.searchText.isEmpty }
+
+    @ViewBuilder
+    private var projects: some View {
+        let all = app.sidebar.projects
+        let visible = isFiltering || showsAllProjects ? all[...] : all.prefix(Self.initialProjects)
+        ForEach(visible) { project in
+            ProjectRow(project: project)
+            if !project.isCollapsed {
+                rows(project.rows, section: project.path, limit: Self.initialRows, indent: 22)
+            }
+        }
+        if all.count > visible.count || showsAllProjects && all.count > Self.initialProjects && !isFiltering {
+            Button(showsAllProjects ? "收起较早的项目" : "全部项目（\(all.count)）") {
+                withAnimation(.snappy(duration: 0.18)) { showsAllProjects.toggle() }
+            }
+            .buttonStyle(.plain)
+            .font(Theme.sidebarCaption)
+            .foregroundStyle(.secondary)
+        }
+        if all.isEmpty { placeholder(isFiltering ? "没有匹配的项目会话" : "还没有项目") }
     }
 
     private var selection: Binding<SessionKey?> {
@@ -114,13 +140,42 @@ struct SidebarView: View {
     }
 }
 
+/// Title that folds its section, with an action that appears on hover.
+private struct SectionHeader<Action: View>: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    @ViewBuilder let action: Action
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() } } label: {
+                HStack(spacing: 4) {
+                    Text(title).font(Theme.sidebarHeader)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .opacity(isHovering || !isExpanded ? 1 : 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isExpanded ? "折叠\(title)" : "展开\(title)")
+            action
+        }
+        .onHover { isHovering = $0 }
+    }
+}
+
 private struct NewSessionRow: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
         Button { app.showNewSession() } label: {
             Label("新建会话", systemImage: "square.and.pencil")
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(Theme.sidebarFont)
+                .frame(maxWidth: .infinity, minHeight: Theme.sidebarRowHeight, alignment: .leading)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -143,6 +198,7 @@ private struct SearchField: View {
             Label {
                 TextField("搜索会话", text: $app.searchText)
                     .textFieldStyle(.plain)
+                    .font(Theme.sidebarFont)
                     .focused(isFocused)
                     .onExitCommand { app.searchText = "" }
             } icon: {
@@ -155,6 +211,7 @@ private struct SearchField: View {
                     .foregroundStyle(.tertiary)
             }
         }
+        .frame(minHeight: Theme.sidebarRowHeight)
     }
 }
 
@@ -167,7 +224,7 @@ private struct ProjectRow: View {
         HStack(spacing: 4) {
             Button { withAnimation(.snappy(duration: 0.18)) { app.toggleProject(project.path) } } label: {
                 Label {
-                    Text(project.name).lineLimit(1)
+                    Text(project.name).font(Theme.sidebarFont).lineLimit(1)
                 } icon: {
                     Image(systemName: isHovering ? "chevron.right" : "folder")
                         .rotationEffect(.degrees(isHovering && !project.isCollapsed ? 90 : 0))
@@ -191,6 +248,7 @@ private struct ProjectRow: View {
                 .help("在「\(project.name)」中新建会话")
             }
         }
+        .frame(minHeight: Theme.sidebarRowHeight)
         .onHover { isHovering = $0 }
         .contextMenu { menu }
         .help(project.path.abbreviatingHome)
@@ -217,11 +275,13 @@ private struct SessionRow: View {
             FamilyIcon(family: row.id.provider.family, size: 14)
                 .help(row.id.provider.displayName)
             Text(row.title)
+                .font(Theme.sidebarFont)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             trailing
         }
         .padding(.leading, indent)
+        .frame(minHeight: Theme.sidebarRowHeight)
         .onHover { isHovering = $0 }
         .help(row.title)
     }

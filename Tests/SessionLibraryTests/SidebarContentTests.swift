@@ -226,6 +226,15 @@ private func ids(_ rows: [SidebarContent.Row]) -> [String] { rows.map(\.session.
         #expect(build(sessions, library, query: "nothing") == SidebarContent())
     }
 
+    @Test func onlyRecentProjectsAreOpenUntilTheUserDecides() {
+        let sessions = (1...7).map { session("s\($0)", "/code/p\($0)", at: TimeInterval(100 - $0)) }
+        let library = state(projects: [
+            "/code/p1": { $0.isCollapsed = true }, "/code/p7": { $0.isCollapsed = false },
+        ])
+        let content = build(sessions, library, selected: SessionKey(.claude, "s6"))
+        #expect(content.projects.filter { !$0.isCollapsed }.map(\.name) == ["p2", "p3", "p4", "p6", "p7"])
+    }
+
     @Test func queryMatchesDisambiguatedNames() {
         let content = build([session("1", "/x/a/web"), session("2", "/x/b/web")], query: "b/web")
         #expect(content.projects.map(\.name) == ["b/web"])
