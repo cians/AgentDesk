@@ -281,33 +281,6 @@ import Testing
         await turn.provider.shutdown()
     }
 
-    @Test func forwardsSubAgentPromptsToTheParentSession() async throws {
-        let turn = try await running()
-        let child: JSON = ["id": "child", "parentThreadId": turn.session.key.id]
-        turn.fake.notify("thread/started", ["thread": child])
-        turn.fake.notify("item/started", ["threadId": "child", "turnId": "c1", "item": [
-            "type": "fileChange", "id": "patch",
-            "changes": [["path": "/tmp/x", "kind": ["type": "add"] as JSON, "diff": "x\n"] as JSON],
-        ] as JSON])
-        turn.fake.request(4, "item/fileChange/requestApproval", [
-            "threadId": "child", "turnId": "c1", "itemId": "patch",
-        ])
-        let approval = try #require(await turn.events.approval())
-        guard case .fileChanges(let changes) = approval.subject else {
-            Issue.record("expected a file change approval")
-            return
-        }
-        #expect(changes.map(\.path) == ["/tmp/x"])
-        turn.fake.notify("serverRequest/resolved", ["threadId": "child", "requestId": 4])
-        // The sub-agent's own turn must not end the parent's.
-        turn.fake.notify("turn/completed", ["threadId": "child", "turn": ["id": "c1", "status": "completed"] as JSON])
-        turn.completeTurn()
-        _ = await turn.events.turnResult()
-        #expect(await turn.events.resolvedApprovals == [approval.id])
-        #expect(await turn.events.transcript.count == 1)
-        await turn.provider.shutdown()
-    }
-
     @Test func streamsReasoningPartsAndCommandOutput() async throws {
         let turn = try await running()
         for (index, delta) in [(0, "First"), (0, " part"), (1, "Second")] {

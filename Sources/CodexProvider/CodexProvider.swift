@@ -11,6 +11,9 @@ public final class CodexProvider: AgentProvider {
     private let server: CodexServer
     private let interruptTimeout: Duration
     private let cachedModels = Mutex<[ModelInfo]?>(nil)
+    private let agentProfiles = Mutex<[String: CodexAgentProfile]>([:])
+    /// What each history read told about the thread's sub-agents, for when the thread is resumed.
+    private let rosters = Mutex<[String: CodexAgentRoster]>([:])
 
     /// - Parameter executablePath: Overrides the `codex` found in the login shell's `PATH`.
     public convenience init(executablePath: String? = nil) {
@@ -70,11 +73,23 @@ public final class CodexProvider: AgentProvider {
     }
 
     public func history(of session: SessionSummary) async throws -> SessionHistory {
+        try await history(ofThread: session.key.id)
+    }
+
+    /// A sub-agent is a thread like any other.
+    public func subagentHistory(_ id: Subagent.ID, of session: SessionSummary) async throws -> SessionHistory {
+        try await history(ofThread: id)
+    }
+
+    private func history(ofThread threadID: String) async throws -> SessionHistory {
         let response = try await server.call(
-            "thread/read", ["threadId": session.key.id, "includeTurns": true], timeout: .seconds(180)
+            "thread/read", ["threadId": threadID, "includeTurns": true], timeout: .seconds(180)
         )
         let thread = response["thread"]
-        let items = CodexItemMapper.history(turns: thread["turns"].array ?? [])
+        let turns = thread["turns"].array ?? []
+        let roster = await roster(of: turns, isLoaded: thread["status"]["type"].string != "notLoaded")
+        rosters.withLock { $0[threadID] = roster }
+        let items = CodexItemMapper.history(turns: turns, roster: roster)
         let firstPrompt = items.lazy.compactMap { item in
             if case .user(let message) = item.content { message.text } else { nil }
         }.first
@@ -121,6 +136,7 @@ public final class CodexProvider: AgentProvider {
         // Registered before resuming: the server replays pending requests right away.
         let resumed = session(threadID)
         try await server.register(resumed)
+        if let roster = rosters.withLock({ $0[threadID] }) { await resumed.seed(roster) }
         do {
             let response = try await connection.call(
                 "thread/resume",
@@ -156,6 +172,39 @@ public final class CodexProvider: AgentProvider {
         )
         try process.start()
         return process
+    }
+
+    /// What the items of `turns` and the agents' own threads tell about the sub-agents.
+    private func roster(of turns: [JSON], isLoaded: Bool) async -> CodexAgentRoster {
+        let items = turns.flatMap { $0["items"].array ?? [] }
+        var roster = CodexAgentRoster()
+        for item in items { roster.note(item) }
+        for profile in await profiles(of: Set(items.flatMap(CodexAgentRoster.agentIDs))) {
+            roster.adopt(profile)
+        }
+        if !isLoaded { roster.settle() }
+        return roster
+    }
+
+    /// Cached, since a running sub-agent's history is read over and over.
+    private func profiles(of threadIDs: Set<String>) async -> [CodexAgentProfile] {
+        let known = agentProfiles.withLock { cache in threadIDs.compactMap { cache[$0] } }
+        let fetched = await withTaskGroup(of: CodexAgentProfile?.self) { group in
+            for threadID in threadIDs.subtracting(known.map(\.threadID)) {
+                group.addTask { [server] in
+                    // An agent whose thread is gone simply stays without a role.
+                    let response = try? await server.call(
+                        "thread/read", ["threadId": threadID, "includeTurns": false], timeout: .seconds(30)
+                    )
+                    return response.flatMap { CodexAgentProfile(thread: $0["thread"]) }
+                }
+            }
+            return await group.reduce(into: [CodexAgentProfile]()) { if let profile = $1 { $0.append(profile) } }
+        }
+        agentProfiles.withLock { cache in
+            for profile in fetched { cache[profile.threadID] = profile }
+        }
+        return known + fetched
     }
 
     /// The `data` of every page of a paginated request.
