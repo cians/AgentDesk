@@ -23,7 +23,7 @@ struct ComposerView: View {
             PromptEditor(
                 text: $draft.text,
                 placeholder: placeholder,
-                focusToken: conversation?.id,
+                focusToken: [AnyHashable(conversation?.id), AnyHashable(app.focusRequests)],
                 onKey: handle,
                 onPasteImage: { draft.attach(pastedImage: $0, in: app.paths.pastedImages) },
                 onPasteFiles: { draft.attach($0) }

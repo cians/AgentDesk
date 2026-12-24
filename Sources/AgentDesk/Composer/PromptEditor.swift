@@ -64,7 +64,11 @@ struct PromptEditor: NSViewRepresentable {
         }
         if context.coordinator.focusToken != focusToken {
             context.coordinator.focusToken = focusToken
-            Task { textView.window?.makeFirstResponder(textView) }
+            // Someone walking through the sidebar with the arrow keys wants to stay there.
+            let event = NSApp.currentEvent
+            let isBrowsing = event?.type == .keyDown && event?.modifierFlags.contains(.command) == false
+                && NSApp.keyWindow?.firstResponder is NSTableView
+            if !isBrowsing { Task { textView.window?.makeFirstResponder(textView) } }
         }
     }
 

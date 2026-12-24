@@ -36,6 +36,8 @@ final class AppModel {
     var newSessionSettings = TurnSettings()
     var newSessionProvider = ProviderID.claude
     var newSessionDraft = Draft()
+    /// Counts explicit requests to start typing, e.g. ⌘N on the new-session page itself.
+    private(set) var focusRequests = 0
     /// A problem that does not belong to a conversation.
     var alert: String?
 
@@ -184,6 +186,7 @@ final class AppModel {
     }
 
     func showNewSession(project: String? = nil) {
+        focusRequests += 1
         startingConversation = nil
         selection = .newSession(project: project)
         currentConversationChanged()
