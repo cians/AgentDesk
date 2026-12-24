@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+.build-*/
+dist/
+DerivedData/
+*.xcodeproj/xcuserdata/
+.swiftpm/
+Package.resolved
+node_modules/
+*.log
+.claude/settings.local.json
