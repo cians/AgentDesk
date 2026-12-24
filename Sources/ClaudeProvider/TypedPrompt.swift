@@ -13,15 +13,21 @@ struct TypedPrompt {
 
     static let interruptionMarker = "[Request interrupted by user"
 
+    /// Item ID of the prompt a sub-agent was started with. The record's `uuid` will not do: the CLI
+    /// does not forward the prompt of a background agent, only `task_started` carries it.
+    static func subagentPromptID(_ id: Subagent.ID) -> String { "prompt:\(id)" }
+
     /// Tags wrapping text the client inserted on its own.
     private static let injectedTags: Set<Substring> = [
         "system-reminder", "task-notification", "local-command-stdout", "local-command-stderr",
         "local-command-caveat", "bash-stdout", "bash-stderr", "artifact-view-context", "wake", "relay",
     ]
 
-    init?(record: JSON) {
+    /// - Parameter inSubagent: A sub-agent's "user" is the agent that instructs it, whose text is
+    ///   shown as written and recorded on the side chain.
+    init?(record: JSON, inSubagent: Bool = false) {
         guard record["type"].string == "user",
-              record["isSidechain"].bool != true,
+              inSubagent || record["isSidechain"].bool != true,
               record["isMeta"].bool != true,
               record["isCompactSummary"].bool != true,
               record["isVisibleInTranscriptOnly"].bool != true,
@@ -51,7 +57,7 @@ struct TypedPrompt {
             case "text":
                 let raw = block["text"].string ?? ""
                 if raw.hasPrefix(Self.interruptionMarker) { return nil }
-                guard let typed = Self.strip(raw, isHuman: origin == "human") else { return nil }
+                guard let typed = Self.strip(raw, isHuman: inSubagent || origin == "human") else { return nil }
                 if !typed.text.isEmpty { parts.append(typed.text) }
                 isCommand = isCommand || typed.isCommand
             default:

@@ -144,15 +144,15 @@ struct HistoryTests {
     }
 
     @Test func toolMapping() {
-        let mcp = ToolMapping.call(name: "mcp__docs__search", input: ["q": "a"])
+        let mcp = ToolMapping.call(id: "c", name: "mcp__docs__search", input: ["q": "a"])
         #expect(mcp.kind == .mcp)
         #expect(mcp.title == "docs · search")
-        let agent = ToolMapping.call(name: "Agent", input: ["description": "查资料", "prompt": "长提示"])
+        let agent = ToolMapping.call(id: "c", name: "Agent", input: ["description": "查资料", "prompt": "长提示"])
         #expect((agent.kind, agent.title) == (.agent, "查资料"))
-        let read = ToolMapping.call(name: "Read", input: ["file_path": "/a"])
+        let read = ToolMapping.call(id: "c", name: "Read", input: ["file_path": "/a"])
         #expect((read.kind, read.title, read.input) == (.read, "/a", nil))
-        #expect(ToolMapping.call(name: "Grep", input: ["pattern": "x", "path": "/a"]).kind == .search)
-        #expect(ToolMapping.call(name: "WebFetch", input: ["url": "https://example.com"]).kind == .web)
+        #expect(ToolMapping.call(id: "c", name: "Grep", input: ["pattern": "x", "path": "/a"]).kind == .search)
+        #expect(ToolMapping.call(id: "c", name: "WebFetch", input: ["url": "https://example.com"]).kind == .web)
         let items: JSON = [["content": "a", "status": "in_progress"] as JSON]
         #expect(ToolMapping.plan(from: ["items": items])?.steps.map(\.status) == [.inProgress])
         #expect(ToolMapping.plan(from: ["items": [["content": "a", "status": "open"] as JSON] as JSON]) == nil)

@@ -46,13 +46,15 @@ struct ToolResult {
 /// Maps the CLI's tools onto `ToolCall` and `Plan`.
 enum ToolMapping {
     static let editTools: Set<String> = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
+    /// `Task` in old sessions.
+    static let agentTools: Set<String> = ["Agent", "Task"]
 
     /// A call whose input is still streaming.
     static func placeholder(name: String) -> ToolCall {
         ToolCall(kind: kind(of: name), name: name, title: name)
     }
 
-    static func call(name: String, input: JSON) -> ToolCall {
+    static func call(id: String, name: String, input: JSON) -> ToolCall {
         var call = placeholder(name: name)
         switch name {
         case "Bash":
@@ -75,9 +77,10 @@ enum ToolMapping {
             describe(&call, input: input, titleKey: "query")
         case "WebFetch":
             describe(&call, input: input, titleKey: "url")
-        case "Agent", "Task":
+        case _ where agentTools.contains(name):
             call.title = input["description"].string ?? name
             call.input = input["prompt"].string
+            call.subagents = [Subagent(id: id, title: call.title, role: input["subagent_type"].string)]
         case "ExitPlanMode":
             call.title = "提交计划"
             call.input = input["plan"].string
@@ -93,6 +96,7 @@ enum ToolMapping {
     }
 
     static func complete(_ call: inout ToolCall, with result: ToolResult) {
+        let previousOutput = call.output
         var output = result.text
         if result.isError {
             output = output.replacingOccurrences(of: "<tool_use_error>", with: "")
@@ -115,6 +119,66 @@ enum ToolMapping {
         if editTools.contains(call.name), let change = patchedChange(result.structured) {
             call.fileChanges = [change]
         }
+        if agentTools.contains(call.name) {
+            completeAgentCall(&call, with: result, previousOutput: previousOutput)
+        }
+    }
+
+    // MARK: Sub-agents
+
+    /// The state named by `task_updated`, `task_notification` and `<task-notification>`.
+    static func agentStatus(_ name: String?) -> ToolCall.Status? {
+        switch name {
+        case "completed": .completed
+        case "failed": .failed
+        case "killed", "stopped", "cancelled": .cancelled
+        default: nil
+        }
+    }
+
+    static func updateAgent(of call: inout ToolCall, status: ToolCall.Status, report: String? = nil) {
+        guard !call.subagents.isEmpty else { return }
+        call.subagents[0].status = status
+        if let report, !report.isEmpty { call.output = report.clippedForDisplay() }
+    }
+
+    /// A foreground agent ends with the call; a background one only starts here.
+    private static func completeAgentCall(
+        _ call: inout ToolCall, with result: ToolResult, previousOutput: String?
+    ) {
+        let isLaunch = !result.isError && (
+            result.structured["isAsync"].bool == true || result.text.hasPrefix("Async agent launched")
+        )
+        if isLaunch {
+            // The launch text is internal metadata; the report arrives with the completion.
+            call.output = previousOutput
+        } else if !result.isError {
+            let blocks = result.structured["content"].array?.compactMap { $0["text"].string } ?? []
+            let report = blocks.isEmpty ? agentReport(from: result.text) : blocks.joined(separator: "\n")
+            call.output = report.isEmpty ? nil : report.clippedForDisplay()
+        }
+        guard !call.subagents.isEmpty else { return }
+        if !isLaunch { call.subagents[0].status = call.status }
+        if let model = result.structured["resolvedModel"].string { call.subagents[0].modelID = model }
+    }
+
+    /// Removes what the CLI wraps around a report for the model's benefit.
+    static func agentReport(from text: String) -> String {
+        var report = Substring(text)
+        if let trailer = report.range(of: "\nagentId: ", options: .backwards) {
+            report = report[..<trailer.lowerBound]
+        }
+        if report.hasSuffix("</usage>"), let usage = report.range(of: "<usage>", options: .backwards) {
+            report = report[..<usage.lowerBound]
+        }
+        if report.hasPrefix("[Subagent hand-back]"), let start = report.range(of: "The report follows:\n") {
+            // The preamble announces that every line of the report is indented.
+            report = Substring(report[start.upperBound...]
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map { $0.hasPrefix("  ") ? $0.dropFirst(2) : $0 }
+                .joined(separator: "\n"))
+        }
+        return report.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: Plans
@@ -200,7 +264,7 @@ enum ToolMapping {
         case "Read": .read
         case "Grep", "Glob", "LS": .search
         case "WebSearch", "WebFetch": .web
-        case "Agent", "Task": .agent
+        case _ where agentTools.contains(name): .agent
         case _ where name.hasPrefix("mcp__"): .mcp
         default: .other
         }
