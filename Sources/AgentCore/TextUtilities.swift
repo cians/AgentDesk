@@ -1,5 +1,13 @@
 import Foundation
 
+extension StringProtocol {
+    /// Lines without their terminators; an empty last line means the text ends with a newline.
+    /// Swift treats CRLF as one character, so splitting at "\n" alone leaves Windows files whole.
+    public var textLines: [SubSequence] {
+        split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }
+    }
+}
+
 extension String {
     /// Keeps the head and tail of long tool output so transcripts stay responsive.
     public func clippedForDisplay(limit: Int = 32_000) -> String {

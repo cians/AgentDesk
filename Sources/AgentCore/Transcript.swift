@@ -165,7 +165,7 @@ public struct FileChange: Codable, Sendable, Hashable {
         var additions = 0
         var deletions = 0
         var insideHunk = false
-        for line in unifiedDiff.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in unifiedDiff.textLines {
             if line.hasPrefix("@@") {
                 insideHunk = true
             } else if !insideHunk {

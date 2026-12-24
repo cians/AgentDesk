@@ -66,6 +66,11 @@ nonisolated final class MockProvider: AgentProvider {
         return SessionHistory(items: MockTranscript.items, contextUsage: MockTranscript.usage)
     }
 
+    func subagentHistory(_ id: Subagent.ID, of session: SessionSummary) async throws -> SessionHistory {
+        try await Task.sleep(for: .milliseconds(150))
+        return SessionHistory(items: id.hasPrefix("sub") ? MockTranscript.subagentItems(id) : [])
+    }
+
     func startSession(_ configuration: SessionConfiguration) async throws -> any AgentSession {
         try await Task.sleep(for: .milliseconds(300))
         return MockSession(key: SessionKey(id, configuration.resuming ?? UUID().uuidString.lowercased()))
@@ -142,6 +147,8 @@ actor MockSession: AgentSession {
         search.output = "Sources/Auth/Login.swift:12\nSources/Auth/Session.swift:40"
         emit("s", .tool(search))
 
+        launchBackgroundAgent(prefix)
+
         let change = FileChange.comparing(
             path: "/Users/me/Projects/web-app/Sources/Auth/Login.swift",
             old: "func login() {\n    let token = fetch()\n    save(token)\n}\n",
@@ -173,6 +180,47 @@ actor MockSession: AgentSession {
         }
         emit("m", .assistant(AssistantMessage(text: MockTranscript.answer)))
         return true
+    }
+
+    /// Keeps working after the turn; when it is done the session reports back in a turn of its own.
+    private func launchBackgroundAgent(_ prefix: String) {
+        let id = "\(prefix)-agent"
+        func emitCall(_ status: ToolCall.Status) {
+            continuation.yield(.item(TranscriptItem(id: "\(prefix)-g", timestamp: .now, content: .tool(ToolCall(
+                kind: .agent, name: "Agent", title: "检查所有调用 login() 的地方", status: .completed,
+                subagents: [Subagent(
+                    id: id, title: "检查所有调用 login() 的地方", role: "Explore", modelID: "claude-haiku-5-5", status: status
+                )]
+            )))))
+        }
+        func emit(_ suffix: String, _ content: TranscriptItem.Content) {
+            let item = TranscriptItem(id: "\(id)-\(suffix)", timestamp: .now, content: content)
+            continuation.yield(.subagent(id: id, event: .item(item)))
+        }
+        emitCall(.running)
+        Task {
+            emit("u", .user(UserMessage(text: "在 Sources 和 Tests 中找出所有调用 login() 的地方，并说明是否需要处理错误。")))
+            for index in 1...12 {
+                try? await Task.sleep(for: .milliseconds(700))
+                emit("t\(index)", .tool(ToolCall(
+                    kind: .search, name: "Grep", title: "login( 第 \(index) 批", output: "Sources/A\(index).swift:4",
+                    status: .completed
+                )))
+            }
+            emit("a", .assistant(AssistantMessage(text: "共有 **3 处**调用，其中 `AppDelegate.swift` 需要处理错误。")))
+            emitCall(.completed)
+            guard turn == nil || turn?.isCancelled == false else { return }
+            _ = await turn?.value
+            continuation.yield(.turnStarted)
+            try? await Task.sleep(for: .seconds(1))
+            continuation.yield(.item(TranscriptItem(id: "\(prefix)-n", timestamp: .now, content: .assistant(AssistantMessage(
+                text: "子 Agent 检查完毕：还有 `AppDelegate.swift` 中的一处调用需要处理错误。"
+            )))))
+            continuation.yield(.item(TranscriptItem(
+                id: "\(prefix)-nend", timestamp: .now, content: .turnEnd(TurnSummary(status: .completed, durationMs: 1_000))
+            )))
+            continuation.yield(.turnFinished(TurnResult(status: .completed, durationMs: 1_000)))
+        }
     }
 
     private func ask(_ request: ApprovalRequest) async -> ApprovalDecision {
@@ -240,6 +288,35 @@ nonisolated enum MockTranscript {
         全部 24 个测试通过。
         """
 
+    static func subagentItems(_ id: Subagent.ID) -> [TranscriptItem] {
+        let start = Date.now.addingTimeInterval(-3_500)
+        func item(_ suffix: String, _ offset: Double, _ content: TranscriptItem.Content) -> TranscriptItem {
+            TranscriptItem(id: "\(id)-\(suffix)", timestamp: start.addingTimeInterval(offset), content: content)
+        }
+        return [
+            item("u", 0, .user(UserMessage(text: "审查 Sources/Auth 目录下关于登录流程的改动，重点看并发安全和错误处理。只报告你确认过的问题。"))),
+            item("r", 1, .reasoning(Reasoning(text: "先看 Login.swift 的改动，再看调用方。"))),
+            item("t1", 2, .tool(ToolCall(
+                kind: .read, name: "Read", title: "/Users/me/Projects/web-app/Sources/Auth/Login.swift",
+                output: "func login() async throws { … }", status: .completed
+            ))),
+            item("t2", 5, .tool(ToolCall(
+                kind: .command, name: "Bash", title: "swift build -Xswiftc -strict-concurrency=complete",
+                output: "Build complete!", exitCode: 0, status: .completed, durationMs: 11_200
+            ))),
+            item("g", 9, .tool(ToolCall(
+                kind: .agent, name: "Agent", title: "核对 KeychainStore 的实现", status: .completed,
+                subagents: [Subagent(id: "sub-nested", title: "核对 KeychainStore 的实现", role: "Explore", status: .completed)]
+            ))),
+            item("a", 16, .assistant(AssistantMessage(text: """
+                没有发现并发问题。
+
+                - `login()` 在失败时抛出错误，调用方已处理。
+                - `KeychainStore` 是 `actor`，不存在数据竞争。
+                """))),
+        ]
+    }
+
     static let items: [TranscriptItem] = {
         let start = Date.now.addingTimeInterval(-3_600)
         func item(_ id: String, _ offset: Double, _ content: TranscriptItem.Content) -> TranscriptItem {
@@ -271,6 +348,14 @@ nonisolated enum MockTranscript {
                 kind: .command, name: "Bash", title: "swift test --filter AuthTests", detail: "运行认证模块的测试",
                 output: "Test run with 24 tests passed after 0.8 seconds.", exitCode: 0, status: .completed,
                 durationMs: 8_400
+            ))),
+            item("g1", 60, .tool(ToolCall(
+                kind: .agent, name: "Agent", title: "审查登录改动", output: "没有发现问题。", status: .completed,
+                durationMs: 18_000,
+                subagents: [
+                    Subagent(id: "sub-1", title: "审查登录改动的并发安全", role: "code-reviewer", modelID: "claude-sonnet-5-6", status: .completed),
+                    Subagent(id: "sub-2", title: "补充失败场景的测试用例", role: "general-purpose", modelID: "claude-haiku-5-5", status: .failed),
+                ]
             ))),
             item("a1", 80, .assistant(AssistantMessage(text: answer))),
             item("e1", 84, .turnEnd(TurnSummary(status: .completed, durationMs: 84_000))),

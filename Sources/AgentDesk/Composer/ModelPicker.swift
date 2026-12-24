@@ -11,7 +11,7 @@ struct ModelPickerButton: View {
         Button { isPresented.toggle() } label: {
             HStack(spacing: 6) {
                 FamilyIcon(family: model?.family ?? app.activeProvider.family, size: 13)
-                Text(model?.displayName ?? app.activeSettings.modelID ?? "选择模型").foregroundStyle(.primary)
+                Text(model?.displayName ?? app.activeSettings.modelID ?? placeholder).foregroundStyle(.primary)
                 if let effort = app.activeSettings.effort, model?.efforts.isEmpty == false {
                     Text(effort.displayName)
                 }
@@ -26,6 +26,9 @@ struct ModelPickerButton: View {
         .focusedSceneValue(\.showModelPicker) { isPresented = true }
         .help("选择模型和推理强度（⇧⌘M）")
     }
+
+    /// Sessions that never recorded a model continue with whatever the client uses by default.
+    private var placeholder: String { app.currentConversation == nil ? "选择模型" : "默认模型" }
 }
 
 /// Two panes: clients on the left, their models on the right, reasoning effort below.

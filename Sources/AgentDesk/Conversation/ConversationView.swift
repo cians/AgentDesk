@@ -7,7 +7,18 @@ struct ConversationView: View {
     @Bindable var conversation: Conversation
 
     var body: some View {
-        @Bindable var subagents = conversation.subagents
+        SidePanelLayout(isPresented: conversation.subagents.isPresented) {
+            main
+        } panel: {
+            SubagentPanelView(panel: conversation.subagents, provider: conversation.provider)
+        }
+        .background(Theme.background)
+        .navigationTitle(app.title(of: conversation))
+        .navigationSubtitle(subtitle)
+        .toolbar { ConversationToolbar(conversation: conversation) }
+    }
+
+    private var main: some View {
         VStack(spacing: 0) {
             ZStack {
                 TranscriptView(controller: app.transcriptController)
@@ -47,14 +58,6 @@ struct ConversationView: View {
             .frame(maxWidth: Theme.contentWidth)
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
-        }
-        .background(Theme.background)
-        .navigationTitle(app.title(of: conversation))
-        .navigationSubtitle(subtitle)
-        .toolbar { ConversationToolbar(conversation: conversation) }
-        .inspector(isPresented: $subagents.isPresented) {
-            SubagentPanelView(panel: subagents, provider: conversation.provider)
-                .inspectorColumnWidth(min: 300, ideal: 420, max: 720)
         }
     }
 

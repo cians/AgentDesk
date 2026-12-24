@@ -64,4 +64,10 @@ struct LineDiffTests {
         #expect(change.deletions == 1)
         #expect(change.diff == "@@ -1 +1,2 @@\n-old\n+new\n+more")
     }
+
+    @Test func windowsLineEndingsAreLineEndings() {
+        let change = FileChange.comparing(path: "a", old: "one\r\ntwo\r\n", new: "one\r\n2\r\n")
+        #expect((change.additions, change.deletions) == (1, 1))
+        #expect(FileChange(path: "a", kind: .update, unifiedDiff: "@@ -1 +1 @@\r\n-a\r\n+b\r\n").additions == 1)
+    }
 }

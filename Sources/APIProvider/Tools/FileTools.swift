@@ -122,18 +122,11 @@ enum FileTools {
     }
 
     private static func pendingChange(_ path: String, original: Data?, updated: String) -> PendingChange {
-        // The diff splits on "\n", and Swift treats "\r\n" as a single character.
-        func normalized(_ text: String) -> String {
-            text.replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
-        }
-        return PendingChange(
+        PendingChange(
             path: path,
             original: original,
             updated: Data(updated.utf8),
-            change: .comparing(
-                path: path, old: original.map { normalized(String(decoding: $0, as: UTF8.self)) },
-                new: normalized(updated)
-            )
+            change: .comparing(path: path, old: original.map { String(decoding: $0, as: UTF8.self) }, new: updated)
         )
     }
 

@@ -171,7 +171,7 @@ private struct DiffPreview: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             Divider()
-            let lines = change.diff.split(separator: "\n", omittingEmptySubsequences: false)
+            let lines = change.diff.textLines
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(lines.prefix(Self.lineLimit).enumerated(), id: \.offset) { _, line in

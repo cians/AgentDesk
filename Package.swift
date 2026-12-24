@@ -57,7 +57,7 @@ let package = Package(
             resources: [.copy("Fixtures")]
         ),
         .testTarget(name: "APIProviderTests", dependencies: ["APIProvider", "TestSupport"]),
-        .testTarget(name: "TranscriptUITests", dependencies: ["TranscriptUI"]),
+        .testTarget(name: "TranscriptUITests", dependencies: ["AgentCore", "TranscriptUI"]),
         .testTarget(name: "SessionLibraryTests", dependencies: ["SessionLibrary"]),
     ]
 )
