@@ -113,7 +113,8 @@ actor MockSession: AgentSession {
         let prefix = "\(key.id)-\(turnCount)"
         turn = Task {
             let start = Date.now
-            let isComplete = await play(prefix, asksPermission: settings.permissionMode == .ask)
+            let isComplete = input.text.contains("提问")
+                ? await playQuestions(prefix) : await play(prefix, asksPermission: settings.permissionMode == .ask)
             let duration = Int(Date.now.timeIntervalSince(start) * 1_000)
             let status: TurnSummary.Status = isComplete ? .completed : .interrupted
             continuation.yield(.item(TranscriptItem(
@@ -179,6 +180,25 @@ actor MockSession: AgentSession {
             continuation.yield(.textDelta(itemID: "\(prefix)-m", delta: "\(chunk) "))
         }
         emit("m", .assistant(AssistantMessage(text: MockTranscript.answer)))
+        return true
+    }
+
+    /// For messages containing "提问".
+    private func playQuestions(_ prefix: String) async -> Bool {
+        let answer = await ask(ApprovalRequest(id: "\(prefix)-q", subject: .questions([
+            UserQuestion(id: "db", header: "数据库", question: "新服务使用哪种数据库？", options: [
+                .init(label: "PostgreSQL（推荐）", detail: "功能完整，团队已有运维经验"),
+                .init(label: "SQLite", detail: "零运维，适合单机部署"),
+            ]),
+            UserQuestion(id: "features", header: "功能", question: "第一版需要包含哪些功能？", options: [
+                .init(label: "登录"), .init(label: "导出 CSV"), .init(label: "审计日志"),
+            ], allowsMultiple: true),
+        ])))
+        guard !Task.isCancelled, case .answers(let answers) = answer else { return false }
+        let text = answers.sorted { $0.key < $1.key }.map { "- \($0.key)：\($0.value.joined(separator: "、"))" }
+        continuation.yield(.item(TranscriptItem(
+            id: "\(prefix)-m", timestamp: .now, content: .assistant(AssistantMessage(text: text.joined(separator: "\n")))
+        )))
         return true
     }
 
