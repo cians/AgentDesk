@@ -12,6 +12,7 @@ import SessionLibrary
 /// keeps its state in the same directory instead of the user's library.
 enum Automation {
     private static let environment = ProcessInfo.processInfo.environment
+    static let isEnabled = environment["AGENTDESK_AUTOMATION"] != nil
 
     static func makeApp() async -> AppModel? {
         guard let path = environment["AGENTDESK_AUTOMATION"] else { return nil }
@@ -46,6 +47,8 @@ enum Automation {
                 } catch {
                     result = ["error": error.localizedDescription]
                 }
+                // Whoever is working on this Mac should not notice the test.
+                NSApp.windows.filter(\.isVisible).forEach { $0.orderBack(nil) }
                 let output = directory.appending(path: name.replacing(".in.json", with: ".out.json"))
                 try? result.data(pretty: true).write(to: output, options: .atomic)
             }
@@ -115,7 +118,8 @@ enum Automation {
         case "script":
             return try await evaluate(command["code"].string ?? "", inPanel: command["panel"].bool == true)
         case "quit":
-            NSApp.terminate(nil)
+            // Outside of the main queue, like a real ⌘Q; and after this answer has been written.
+            RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
         default:
             return ["error": "unknown command"]
         }

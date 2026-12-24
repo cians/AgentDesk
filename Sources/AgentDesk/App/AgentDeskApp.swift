@@ -70,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Without a bundle (`swift run`) the process would start as a background tool.
-        NSApp.setActivationPolicy(.regular)
+        NSApp.setActivationPolicy(Self.isAutomated ? .accessory : .regular)
         if Notifications.isAvailable { UNUserNotificationCenter.current().delegate = self }
         Task {
             let app = await Self.makeApp()
@@ -78,6 +78,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await app.start()
             Notifications.requestAuthorization()
         }
+    }
+
+    /// Test instances stay out of the Dock and behind the user's windows.
+    private static var isAutomated: Bool {
+        #if DEBUG
+        Automation.isEnabled
+        #else
+        false
+        #endif
     }
 
     private static func makeApp() async -> AppModel {
@@ -117,15 +126,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             alert.addButton(withTitle: "取消")
             guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
         }
-        Task {
+        Task.detached {
             // Do not let a stuck client keep the app from quitting.
-            await withTaskGroup { group in
-                group.addTask { await app.shutdown() }
-                group.addTask { try? await Task.sleep(for: .seconds(4)) }
-                await group.next()
-                group.cancelAll()
+            let deadline = Task { try? await Task.sleep(for: .seconds(4)) }
+            Task {
+                await app.shutdown()
+                deadline.cancel()
             }
-            sender.reply(toApplicationShouldTerminate: true)
+            await deadline.value
+            // While AppKit waits for the reply it runs the run loop. When termination was requested
+            // by code on the main queue, that queue is stuck until then, but the run loop is not.
+            RunLoop.main.perform(inModes: [.common, .modalPanel]) {
+                MainActor.assumeIsolated { NSApp.reply(toApplicationShouldTerminate: true) }
+            }
         }
         return .terminateLater
     }

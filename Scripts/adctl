@@ -3,8 +3,11 @@
 
   Scripts/adctl DIR launch [--mock]        start dist/AgentDesk.app with its state in DIR
   Scripts/adctl DIR snapshot path=/x.png   run one command; arguments are key=value (JSON or text)
+  Scripts/adctl DIR quit                   ends the instance and waits until it is gone
+
+There is never more than one instance per directory, and it stays out of the Dock.
 """
-import json, os, subprocess, sys, time
+import json, os, signal, subprocess, sys, time
 
 directory, command, *arguments = sys.argv[1:]
 directory = os.path.abspath(directory)
@@ -30,15 +33,48 @@ def call(name, **values):
     sys.exit("no answer: is the app running?")
 
 
-if command == "launch":
+pid_file = os.path.join(directory, "pid")
+
+
+def running():
+    """The process of the last launch, unless its number now belongs to something else."""
+    try:
+        pid = int(open(pid_file).read())
+    except (OSError, ValueError):
+        return None
+    name = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return pid if "AgentDesk" in name else None
+
+
+def stop(politely):
+    pid = running()
+    if pid is None:
+        return
+    if politely:
+        call("quit")
+        deadline = time.time() + 8
+        while running() and time.time() < deadline:
+            time.sleep(0.05)
+        if running():
+            print("did not quit by itself; terminating it", file=sys.stderr)
+    if running():
+        os.kill(pid, signal.SIGKILL)
+
+
+if command == "quit":
+    stop(politely=True)
+elif command == "launch":
+    stop(politely=False)
     environment = dict(os.environ, AGENTDESK_AUTOMATION=directory)
     if "--mock" in arguments:
         environment["AGENTDESK_MOCK"] = "1"
     with open(os.path.join(directory, "app.log"), "w") as log:
-        subprocess.Popen(
+        process = subprocess.Popen(
             [os.path.join(root, "dist/AgentDesk.app/Contents/MacOS/AgentDesk")],
             env=environment, stdout=log, stderr=log, start_new_session=True,
         )
+    with open(pid_file, "w") as file:
+        file.write(str(process.pid))
     print(json.dumps(call("state")["windows"], ensure_ascii=False))
 else:
     values = {}
