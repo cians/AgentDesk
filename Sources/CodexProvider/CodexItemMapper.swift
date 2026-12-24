@@ -72,7 +72,7 @@ enum CodexItemMapper {
         return rest.isEmpty ? nil : String(rest)
     }
 
-    static func history(turns: [JSON]) -> [TranscriptItem] {
+    static func history(turns: [JSON], roster: CodexAgentRoster = CodexAgentRoster()) -> [TranscriptItem] {
         var items: [TranscriptItem] = []
         for turn in turns {
             let turnID = turn["id"].string ?? "turn-\(items.count)"
@@ -84,6 +84,7 @@ enum CodexItemMapper {
                 guard var item = isUser ? userMessage(from: json) : item(from: json, isStreaming: false) else {
                     continue
                 }
+                item = roster.decorating(item, from: json)
                 item.timestamp = item.timestamp ?? started
                 if let status { item = closing(item, turnStatus: status) ?? item }
                 items.append(item)

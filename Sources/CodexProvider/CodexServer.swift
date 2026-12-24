@@ -41,7 +41,7 @@ actor CodexServer {
     /// The current process, or its handshake in progress, shared by everyone who asks meanwhile.
     private var connecting: (id: Int, task: Task<CodexConnection, any Error>)?
     private var sessions: [String: CodexSession] = [:]
-    /// Sub-agents run in threads of their own; their approval prompts belong to the parent session.
+    /// Sub-agents run in threads of their own, which belong to the session that spawned them.
     private var parentThreads: [String: String] = [:]
 
     init(makeTransport: @escaping CodexTransportFactory) {
@@ -139,18 +139,22 @@ actor CodexServer {
     private func route(_ message: JSONRPCPeer.Incoming, from connection: CodexConnection) async {
         switch message {
         case .notification("thread/started", let params):
-            let thread = params["thread"]
-            if let child = thread["id"].string, let parent = thread["parentThreadId"].string {
-                parentThreads[child] = parent
+            guard let profile = CodexAgentProfile(thread: params["thread"]), let parent = profile.parentID else {
+                return
             }
+            parentThreads[profile.threadID] = parent
+            await ancestorSession(of: profile.threadID)?.adopt(profile)
 
         case .notification(let method, let params):
-            guard let threadID = params["threadId"].string else { return }
-            if let session = sessions[threadID] {
-                await session.receive(method, params)
-            } else if let session = ancestorSession(of: threadID) {
-                await session.receiveFromSubagent(method, params)
+            guard let threadID = params["threadId"].string,
+                  let session = sessions[threadID] ?? ancestorSession(of: threadID)
+            else { return }
+            // An agent spawned before this process started has not announced its thread here.
+            for child in CodexAgentRoster.agentIDs(of: params["item"])
+            where child != threadID && sessions[child] == nil && parentThreads[child] == nil {
+                parentThreads[child] = threadID
             }
+            await session.receive(method, params)
 
         case .request(let id, let method, let params):
             if let threadID = params["threadId"].string,
