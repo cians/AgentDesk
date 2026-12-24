@@ -3,7 +3,7 @@ import Foundation
 
 /// The size of a conversation's first model request, which is nearly all instructions and tool
 /// definitions. Read from an undocumented log, so every failure just means "unknown".
-struct ContextBaseline: Sendable, Equatable {
+struct ContextBaseline: Sendable {
     var firstRequestTokens: Int
     var firstPrompt: String?
 

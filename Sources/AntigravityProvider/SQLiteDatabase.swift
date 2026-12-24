@@ -25,14 +25,24 @@ final class SQLiteDatabase {
 
     /// Fails when the file does not exist.
     init(readingFrom url: URL) throws {
-        let status = sqlite3_open_v2(url.path(percentEncoded: false), &handle, SQLITE_OPEN_READONLY, nil)
-        guard status == SQLITE_OK else {
-            let failure = Failure(message: String(cString: sqlite3_errstr(status)))
+        let path = url.path(percentEncoded: false)
+        try open(path, flags: SQLITE_OPEN_READONLY)
+        // A client that closes a WAL database removes the side files, and a read-only connection
+        // cannot recreate them. Nobody is writing then, so the main file is the whole database.
+        if sqlite3_exec(handle, "SELECT 1 FROM sqlite_master LIMIT 1", nil, nil, nil) == SQLITE_CANTOPEN,
+           !FileManager.default.fileExists(atPath: "\(path)-wal") {
             sqlite3_close(handle)
-            throw failure
+            handle = nil
+            try open("\(url.absoluteString)?immutable=1", flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)
         }
         // The client writes while we read.
         sqlite3_busy_timeout(handle, 2_000)
+    }
+
+    private func open(_ name: String, flags: Int32) throws {
+        // `deinit` closes the handle even when this throws from `init`, because the instance is complete.
+        let status = sqlite3_open_v2(name, &handle, flags, nil)
+        guard status == SQLITE_OK else { throw Failure(message: String(cString: sqlite3_errstr(status))) }
     }
 
     deinit {

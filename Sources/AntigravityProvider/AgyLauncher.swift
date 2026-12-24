@@ -5,7 +5,6 @@ import ProcessKit
 struct CommandResult: Sendable {
     var exitCode: Int32
     var output: String
-    var errorOutput: String
 }
 
 /// Every way this module starts `agy`, so that tests can stand in for the program.
@@ -28,9 +27,7 @@ struct AgyLauncher: Sendable {
             locate: locate,
             run: { arguments in
                 let output = try await CommandRunner.run(executable(), arguments, timeout: .seconds(60))
-                return CommandResult(
-                    exitCode: output.exitCode, output: output.text, errorOutput: output.standardError
-                )
+                return CommandResult(exitCode: output.exitCode, output: output.text)
             },
             connect: { arguments in
                 let process = LineProcess(

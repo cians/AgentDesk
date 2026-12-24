@@ -21,26 +21,33 @@ struct ConversationIndex: Sendable {
         var isAutomated: Bool
     }
 
+    private struct Listing: Sendable {
+        var entries: [Entry] = []
+        /// Sub-agent and killed conversations, which the other database may list without saying so.
+        var hidden: [String] = []
+    }
+
     /// Newest first.
-    func sessions() throws -> [SessionSummary] {
+    func sessions() async throws -> [SessionSummary] {
+        // The databases are tens of megabytes; read them side by side.
+        async let cli = listing(of: .cli)
+        async let desktop = listing(of: .desktop)
         var entries: [String: Entry] = [:]
         var excluded: Set<String> = []
         var failure: (any Error)?
         var readAny = false
-        // Each database may also list the other store's conversations.
-        for store in AntigravityStore.allCases {
-            let url = store.summariesDatabase(in: gemini)
-            guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { continue }
-            do {
-                let (found, hidden) = try read(url, store: store)
+        for result in await [cli, desktop] {
+            switch result {
+            case .success(let listing?):
                 readAny = true
-                excluded.formUnion(hidden)
-                for entry in found {
+                excluded.formUnion(listing.hidden)
+                // Each database may also list the other store's conversations.
+                for entry in listing.entries {
                     if let other = entries[entry.id], (other.updated ?? 0) >= (entry.updated ?? 0) { continue }
                     entries[entry.id] = entry
                 }
-            } catch {
-                failure = error
+            case .success(nil): break
+            case .failure(let error): failure = error
             }
         }
         if !readAny, let failure { throw failure }
@@ -103,13 +110,18 @@ struct ConversationIndex: Sendable {
         return path.isEmpty ? nil : path
     }
 
-    /// Returns the listable rows and the IDs of sub-agent and killed conversations, which another
-    /// database may list without saying so.
-    private func read(_ url: URL, store: AntigravityStore) throws -> (entries: [Entry], hidden: [String]) {
+    /// `nil` when the store has no database.
+    private func listing(of store: AntigravityStore) async -> Result<Listing?, any Error> {
+        let url = store.summariesDatabase(in: gemini)
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return .success(nil) }
+        return Result { try read(url, store: store) }
+    }
+
+    private func read(_ url: URL, store: AntigravityStore) throws -> Listing {
         let database = try SQLiteDatabase(readingFrom: url)
         // Older versions of the client lack some columns.
         let columns = Set(try database.rows("PRAGMA table_info(conversation_summaries)") { $0.string(1) ?? "" })
-        guard columns.contains("conversation_id") else { return ([], []) }
+        guard columns.contains("conversation_id") else { return Listing() }
         func column(_ name: String, or fallback: String) -> String {
             columns.contains(name) ? "coalesce(\(name), \(fallback))" : fallback
         }
@@ -121,38 +133,44 @@ struct ConversationIndex: Sendable {
             """
         let workspaces = column("workspace_uris", or: "''")
         let workspace = "CASE WHEN json_valid(\(workspaces)) THEN json_extract(\(workspaces), '$[0]') END"
-        let temporary = ["/var/folders", "/private/var/folders", "/tmp", "/private/tmp"]
+        let temporary = "(" + ["/var/folders", "/private/var/folders", "/tmp", "/private/tmp"]
             .map { "coalesce(\(workspace), '') || '/' GLOB 'file://\($0)/*'" }
-            .joined(separator: " OR ")
+            .joined(separator: " OR ") + ")"
+        let steps = column("step_count", or: "1")
         let modified = column("last_modified_time", or: "''")
-        let listed = """
+        let select = """
             SELECT conversation_id,
                    \(column("title", or: "''")),
                    substr(\(column("preview", or: "''")), 1, 500),
                    \(workspace),
                    \(column("app_data_dir", or: "''")),
                    CASE WHEN \(modified) >= '1971' THEN (julianday(\(modified)) - 2440587.5) * 86400.0 END,
-                   (\(temporary))
+                   \(temporary),
+                   \(hidden),
+                   \(steps)
             FROM conversation_summaries
-            WHERE conversation_id IS NOT NULL AND \(column("step_count", or: "1")) > 0 AND NOT \(hidden)
+            WHERE conversation_id IS NOT NULL
             """
-        func entry(_ row: SQLiteDatabase.Row) -> Entry {
-            Entry(
-                id: row.string(0) ?? "", title: row.string(1) ?? "", preview: row.string(2) ?? "",
-                workspace: row.string(3), owner: Self.store(named: row.string(4)), source: store,
-                updated: row.double(5), isAutomated: row.double(6) == 1
-            )
-        }
 
+        var listing = Listing()
+        func collect(_ condition: String) throws {
+            _ = try database.rows("\(select) AND \(condition)") { row in
+                let id = row.string(0) ?? ""
+                if row.double(7) == 1 {
+                    listing.hidden.append(id)
+                } else if (row.double(8) ?? 0) > 0 {
+                    listing.entries.append(Entry(
+                        id: id, title: row.string(1) ?? "", preview: row.string(2) ?? "",
+                        workspace: row.string(3), owner: Self.store(named: row.string(4)), source: store,
+                        updated: row.double(5), isAutomated: row.double(6) == 1
+                    ))
+                }
+            }
+        }
         // Two queries, so that only the newest automated runs leave the database.
-        var entries = try database.rows("\(listed) AND NOT (\(temporary))", [], entry)
+        try collect("(NOT \(temporary) OR \(hidden))")
         let order = columns.contains("last_modified_time") ? "ORDER BY last_modified_time DESC" : ""
-        entries += try database.rows(
-            "\(listed) AND (\(temporary)) \(order) LIMIT \(Self.automatedLimit)", [], entry
-        )
-        let hiddenIDs = try database.rows(
-            "SELECT conversation_id FROM conversation_summaries WHERE \(hidden)"
-        ) { $0.string(0) ?? "" }
-        return (entries, hiddenIDs)
+        try collect("\(temporary) AND NOT \(hidden) AND \(steps) > 0 \(order) LIMIT \(Self.automatedLimit)")
+        return listing
     }
 }

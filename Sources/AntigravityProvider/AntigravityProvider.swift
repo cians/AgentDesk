@@ -78,7 +78,7 @@ public final class AntigravityProvider: AgentProvider {
     // MARK: Sessions
 
     public func sessions() async throws -> [SessionSummary] {
-        try index.sessions()
+        try await index.sessions()
     }
 
     public func history(of session: SessionSummary) async throws -> SessionHistory {

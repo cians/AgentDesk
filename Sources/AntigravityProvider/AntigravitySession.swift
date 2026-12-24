@@ -12,6 +12,8 @@ actor AntigravitySession: AgentSession {
         let start = ContinuousClock.now
         /// Set once the prompt is on its way; from then on the turn must end with `.turnFinished`.
         var promptTag: String?
+        /// Whether that prompt has reached the transport. A cancellation must not overtake it.
+        var isPromptSent = false
         /// Reasons the user gave for denials, to be sent when the current prompt returns.
         var feedback: [String] = []
         var isInterrupted = false
@@ -111,7 +113,7 @@ actor AntigravitySession: AgentSession {
             turn = nil
             throw error
         }
-        if number == 1 { firstPrompt = input.promptText }
+        if promptCount == 0 { firstPrompt = input.promptText }
         mapper.beginTurn()
         if turn?.isInterrupted == true {
             finishTurn(.interrupted)
@@ -119,6 +121,8 @@ actor AntigravitySession: AgentSession {
             do {
                 try await submit(blocks)
             } catch {
+                // A disconnect handled meanwhile has already ended the turn.
+                guard turn?.number == number else { return }
                 turn = nil
                 throw error
             }
@@ -128,13 +132,8 @@ actor AntigravitySession: AgentSession {
     func interrupt() async {
         guard let current = turn, !current.isInterrupted else { return }
         turn?.isInterrupted = true
-        guard current.promptTag != nil else { return }
-        connection.notify("session/cancel", ["sessionId": key.id])
-        cancelApprovals()
-        turn?.interruptWatchdog = Task { [weak self, interruptTimeout] in
-            guard (try? await Task.sleep(for: interruptTimeout)) != nil else { return }
-            await self?.abandonTurn(current.number)
-        }
+        // Otherwise whoever is sending the prompt cancels it right after.
+        if current.isPromptSent { cancelPrompt() }
     }
 
     func respond(to requestID: String, with decision: ApprovalDecision) async {
@@ -230,9 +229,24 @@ actor AntigravitySession: AgentSession {
         promptCount += 1
         let tag = "\(inbox.id)-\(promptCount)"
         turn?.promptTag = tag
+        turn?.isPromptSent = false
         try await connection.submit(
             "session/prompt", ["sessionId": key.id, "prompt": blocks.json], tag: tag, replyingTo: inbox
         )
+        // The turn may have ended while the prompt was on its way.
+        guard turn?.promptTag == tag else { return }
+        turn?.isPromptSent = true
+        if turn?.isInterrupted == true { cancelPrompt() }
+    }
+
+    private func cancelPrompt() {
+        guard let number = turn?.number else { return }
+        connection.notify("session/cancel", ["sessionId": key.id])
+        cancelApprovals()
+        turn?.interruptWatchdog = Task { [weak self, interruptTimeout] in
+            guard (try? await Task.sleep(for: interruptTimeout)) != nil else { return }
+            await self?.abandonTurn(number)
+        }
     }
 
     // MARK: Receiving
@@ -276,7 +290,7 @@ actor AntigravitySession: AgentSession {
     private func receiveUsage(_ update: JSON) {
         let request = update["_meta"]["antigravity"]["turnUsage"]
         // The counts add up over a turn, so only the first report is the first request.
-        if isNew, baseline == nil, turnCount == 1, let input = request["inputTokens"].int {
+        if isNew, baseline == nil, promptCount == 1, let input = request["inputTokens"].int {
             baseline = ContextBaseline(
                 firstRequestTokens: input + (request["cachedReadTokens"].int ?? 0), firstPrompt: firstPrompt
             )

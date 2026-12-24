@@ -26,7 +26,8 @@ struct UpdateMapper {
     private var streaming: Message?
     private var texts: [String: String] = [:]
     private var calls: [String: Call] = [:]
-    private var callOrder: [String] = []
+    /// Calls without an outcome, in order, so that ending a turn need not revisit all the others.
+    private var openCalls: [String] = []
     private var previousKind: String?
 
     init(namespace: String) {
@@ -60,8 +61,7 @@ struct UpdateMapper {
         case .interrupted: .cancelled
         case .failed: .failed
         }
-        for id in callOrder {
-            guard let call = calls[id], !isPlan(call.fields), !toolCall(call).status.isFinished else { continue }
+        for id in openCalls {
             calls[id]?.isAwaitingApproval = false
             calls[id]?.verdict = verdict
             events.append(item(id))
@@ -145,7 +145,6 @@ struct UpdateMapper {
             call.fields = call.fields.setting(key, to: value)
         }
         calls[id] = call
-        if isNew { callOrder.append(id) }
 
         var events = isNew ? finishMessage() : []
         if isPlan(call.fields) {
@@ -177,8 +176,14 @@ struct UpdateMapper {
         ))]
     }
 
-    private func item(_ id: String) -> AgentEvent {
-        .item(TranscriptItem(id: id, content: .tool(toolCall(calls[id] ?? Call()))))
+    private mutating func item(_ id: String) -> AgentEvent {
+        let tool = toolCall(calls[id] ?? Call())
+        if tool.status.isFinished {
+            openCalls.removeAll { $0 == id }
+        } else if !openCalls.contains(id) {
+            openCalls.append(id)
+        }
+        return .item(TranscriptItem(id: id, content: .tool(tool)))
     }
 
     private func toolCall(_ call: Call) -> ToolCall {
