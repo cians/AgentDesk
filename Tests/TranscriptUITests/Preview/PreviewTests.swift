@@ -10,7 +10,7 @@ import Testing
 struct PreviewTests {
     nonisolated private static let output = ProcessInfo.processInfo.environment["AGENTDESK_PREVIEW"]
 
-    @Test(.enabled(if: output != nil), arguments: ["light", "dark"], [760, 1100, 480])
+    @Test(.enabled(if: output != nil), arguments: ["light", "dark"], [760, 1100, 480, 420, 320])
     func screenshots(appearance: String, width: Int) async throws {
         let directory = URL(filePath: try #require(Self.output), directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

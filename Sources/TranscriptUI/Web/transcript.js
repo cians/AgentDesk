@@ -65,6 +65,15 @@
 
   function upsert(item) {
     if (!isValid(item)) return;
+    place(item);
+    // An agent's status may also be shown where earlier calls mentioned it.
+    for (const id of AD.agents.register(item)) {
+      const turn = turnOfItem.get(id);
+      if (turn) dirty.add(turn);
+    }
+  }
+
+  function place(item) {
     revisions.set(item.id, (revisions.get(item.id) || 0) + 1);
     const position = positions.get(item.id);
     if (position === undefined) {
@@ -306,6 +315,8 @@
   document.addEventListener("click", (event) => {
     const target = event.target;
     if (target.closest("#lightbox")) return closeLightbox();
+    const agent = target.closest("[data-agent]");
+    if (agent) return AD.post({ type: "openSubagent", id: agent.dataset.agent });
     const link = target.closest("[data-kind]");
     if (link) {
       event.preventDefault();
@@ -367,6 +378,8 @@
         items[position] = item;
       }
     }
+    AD.agents.reset();
+    items.forEach(AD.agents.register);
     items.forEach(addToTurns);
     first = Math.max(0, turns.length - INITIAL_TURNS);
     setRunning(payload.runningSince);

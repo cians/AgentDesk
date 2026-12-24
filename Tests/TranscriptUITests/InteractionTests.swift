@@ -112,6 +112,7 @@ extension WebViewSuites {
         #expect(PageMessage(body: ["type": "openFile", "path": "a", "line": 3]) == .openFile(path: "a", line: 3))
         #expect(PageMessage(body: ["type": "openFile", "path": "a", "line": NSNull()]) == .openFile(path: "a", line: nil))
         #expect(PageMessage(body: ["type": "copy", "text": "x"]) == .copy("x"))
+        #expect(PageMessage(body: ["type": "openSubagent", "id": "a"]) == .openSubagent(id: "a"))
     }
 
     @Test(arguments: [
@@ -128,6 +129,7 @@ extension WebViewSuites {
         #expect(PageMessage(body: ["type": "openFile", "path": ""]) == nil)
         #expect(PageMessage(body: ["type": "openFile", "path": "a\0b"]) == nil)
         #expect(PageMessage(body: ["type": "openFile", "path": 3]) == nil)
+        #expect(PageMessage(body: ["type": "openSubagent", "id": ""]) == nil)
     }
 
     @Test func resolvesPaths() {

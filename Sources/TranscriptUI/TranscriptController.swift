@@ -152,6 +152,8 @@ public final class TranscriptController {
         case .openFile(let path, let line):
             guard let resolved = PageMessage.absolutePath(path, in: workingDirectory) else { return }
             onAction?(.openFile(path: resolved, line: line))
+        case .openSubagent(let id):
+            onAction?(.openSubagent(id: id))
         case .copy(let text):
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
