@@ -48,7 +48,9 @@ enum Automation {
                     result = ["error": error.localizedDescription]
                 }
                 // Whoever is working on this Mac should not notice the test.
-                NSApp.windows.filter(\.isVisible).forEach { $0.orderBack(nil) }
+                for window in NSApp.windows where window.isVisible && window.parent == nil && window.sheetParent == nil {
+                    window.orderBack(nil)
+                }
                 let output = directory.appending(path: name.replacing(".in.json", with: ".out.json"))
                 try? result.data(pretty: true).write(to: output, options: .atomic)
             }
@@ -108,6 +110,27 @@ enum Automation {
             app.searchText = command["text"].string ?? ""
         case "click":
             click(command)
+        case "select":
+            // Tables ignore the first click into an inactive window.
+            let window = NSApp.windows.first { $0.isVisible && $0.title.contains(command["window"].string ?? "") }
+            window?.contentView?.descendants(NSTableView.self).first?
+                .selectRowIndexes([command["row"].int ?? 0], byExtendingSelection: false)
+        case "press":
+            // Standard buttons ignore clicks into an inactive window, so press them directly.
+            let title = command["window"].string ?? ""
+            let window = NSApp.windows.first { $0.isVisible && $0.title.contains(title) }
+            let buttons = (window?.attachedSheet ?? window)?.contentView?.descendants(NSButton.self) ?? []
+            let label = command["label"].string
+            guard let button = buttons.first(where: { ($0.title == label || $0.accessibilityLabel() == label) && $0.isEnabled }) else {
+                return ["error": "no such button", "buttons": buttons.map { "\($0.title)|\($0.accessibilityLabel() ?? "")|\($0.isEnabled)" }]
+            }
+            // A menu button blocks until its menu is closed.
+            RunLoop.main.perform { MainActor.assumeIsolated { button.performClick(nil) } }
+        case "type":
+            let window = NSApp.windows.compactMap(\.attachedSheet).first ?? mainWindow
+            (window?.firstResponder as? NSTextView)?.insertText(
+                command["text"].string ?? "", replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
         case "key":
             press(command)
         case "resize":
@@ -115,6 +138,8 @@ enum Automation {
             mainWindow?.setContentSize(size)
         case "appearance":
             NSApp.appearance = command["dark"].bool.map { NSAppearance(named: $0 ? .darkAqua : .aqua)! }
+        case "settings":
+            UserDefaults.standard.set(command["tab"].string, forKey: SettingsTab.storageKey)
         case "script":
             return try await evaluate(command["code"].string ?? "", inPanel: command["panel"].bool == true)
         case "quit":
@@ -175,7 +200,7 @@ enum Automation {
             NSScreen.screens.contains { $0.frame.contains(target.frame.origin) && $0.displayID == display.displayID }
         }) ?? content.displays.first else { return ["error": "no window"] }
 
-        let numbers = Set(([target] + (target.childWindows ?? [])).map { CGWindowID($0.windowNumber) })
+        let numbers = Set(([target] + (target.childWindows ?? []) + target.sheets).map { CGWindowID($0.windowNumber) })
         let windows = content.windows.filter { numbers.contains($0.windowID) }
         let frame = windows.map(\.frame).reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -12, dy: -12)
         let configuration = SCStreamConfiguration()
@@ -199,7 +224,8 @@ enum Automation {
     /// Coordinates are points from the top left corner of the window's content.
     private static func click(_ command: JSON) {
         let window = command["window"].string.flatMap { title in NSApp.windows.first { $0.isVisible && $0.title.contains(title) } }
-            ?? (command["popover"].bool == true ? mainWindow?.childWindows?.last : nil) ?? mainWindow
+            ?? (command["popover"].bool == true ? mainWindow?.childWindows?.last : nil)
+            ?? (command["sheet"].bool == true ? NSApp.windows.compactMap(\.attachedSheet).first : nil) ?? mainWindow
         guard let window, let view = window.contentView else { return }
         let point = NSPoint(x: command["x"].double ?? 0, y: view.frame.height - (command["y"].double ?? 0))
         for type in [NSEvent.EventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
@@ -236,7 +262,7 @@ enum Automation {
 
     /// The code is a function body: use `return`.
     private static func evaluate(_ code: String, inPanel: Bool) async throws -> JSON {
-        let views = mainWindow?.contentView?.webViews ?? []
+        let views = mainWindow?.contentView?.descendants(WKWebView.self) ?? []
         // The panel is the rightmost one.
         let sorted = views.sorted { $0.convert(NSPoint.zero, to: nil).x < $1.convert(NSPoint.zero, to: nil).x }
         guard let view = inPanel ? sorted.dropFirst().last : sorted.first else { return ["error": "no web view"] }
@@ -248,9 +274,9 @@ enum Automation {
 import WebKit
 
 extension NSView {
-    fileprivate var webViews: [WKWebView] {
-        if let view = self as? WKWebView { return [view] }
-        return subviews.flatMap(\.webViews)
+    fileprivate func descendants<View: NSView>(_ type: View.Type) -> [View] {
+        if let view = self as? View { return [view] }
+        return subviews.flatMap { $0.descendants(type) }
     }
 }
 
