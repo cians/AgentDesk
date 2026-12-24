@@ -83,7 +83,9 @@ actor CodexServer {
     }
 
     func shutdown() async {
-        for session in Array(sessions.values) { await session.close() }
+        let open = Array(sessions.values)
+        sessions = [:]
+        for session in open { await session.end() }
         guard let connecting else { return }
         self.connecting = nil
         (try? await connecting.task.value)?.peer.transport.terminate()

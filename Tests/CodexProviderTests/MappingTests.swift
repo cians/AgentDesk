@@ -173,6 +173,34 @@ struct Rollout {
         }
     }
 
+    @Test(arguments: [
+        ("fix <b>this</b>", "fix <b>this</b>"),
+        ("<system-reminder>\na\n</system-reminder>\n<task-notification>b</task-notification>\n\nGo on", "Go on"),
+        ("# Context from my IDE setup:\n\n## Open tabs:\n- a\n\n## My request for Codex:\nRename it", "Rename it"),
+        ("<in-app-browser-context source=\"x\">\ntab\n</in-app-browser-context>\n\n## My request:\nClick", "Click"),
+        ("<pasted_content>log</pasted_content> why?", "<pasted_content>log</pasted_content> why?"),
+        ("# Notes\n## My request\nkeep me", "# Notes\n## My request\nkeep me"),
+        ("<environment_context>\n</environment_context>", nil),
+    ] as [(String, String?)])
+    func keepsOnlyWhatTheUserTyped(text: String, typed: String?) {
+        #expect(CodexItemMapper.typedText(text) == typed)
+    }
+
+    @Test func keepsFilesMentionedByTheFrontEnd() throws {
+        let text = "# Files mentioned by the user:\n\n## a.pdf: /tmp/a.pdf\n\n## b.png: /tmp/b.png\n\n"
+            + "## My request for Codex:\nSummarise"
+        let item = try #require(CodexItemMapper.userMessage(from: [
+            "type": "userMessage", "id": "u", "content": [["type": "text", "text": text] as JSON],
+        ]))
+        guard case .user(let message) = item.content else {
+            Issue.record("expected a user message")
+            return
+        }
+        #expect(message.text == "Summarise")
+        #expect(message.attachments.map(\.path) == ["/tmp/a.pdf"])
+        #expect(message.attachments.map(\.kind) == [.file])
+    }
+
     @Test func mapsHistory() throws {
         let user: JSON = ["type": "userMessage", "id": "u1", "content": [
             ["type": "text", "text": "<environment_context>\n  <cwd>/tmp</cwd>\n</environment_context>"] as JSON,
@@ -266,7 +294,7 @@ struct Rollout {
         ]))
         #expect(single.groups.map(\.title) == [nil])
         #expect(single.groups[0].windows.map(\.title) == ["每周限额", "5 小时限额"])
-        #expect(single.groups[0].windows.map(\.remainingFraction) == [0.2, 0.75])
+        #expect(single.groups[0].windows.map { Int(($0.remainingFraction * 100).rounded()) } == [20, 75])
         #expect(single.groups[0].windows[1].resetsAt == Date(timeIntervalSince1970: 100))
 
         let two = try #require(CodexCatalog.usageLimits([

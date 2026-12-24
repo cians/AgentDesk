@@ -3,10 +3,18 @@ import Foundation
 
 /// Turns Codex thread items into transcript items, for live notifications and history alike.
 enum CodexItemMapper {
-    /// Tags of the text blocks Codex and its front ends add to user messages on their own.
+    /// Tags of the text blocks Codex, its front ends and imported sessions put into user messages.
     private static let injectedTags = [
         "environment_context", "user_instructions", "turn_aborted", "subagent_notification", "skill",
         "user_shell_command", "ide_context", "recommended_plugins", "codex_internal_context",
+        "in-app-browser-context", "system-reminder", "task-notification", "local-command-caveat",
+        "local-command-stdout",
+    ]
+
+    /// Headings under which front ends describe their state ahead of what the user typed.
+    private static let preambleHeadings = [
+        "# Context from my IDE", "# Files mentioned by the user", "# In app browser", "# Selected text",
+        "## My request",
     ]
 
     /// - Returns: `nil` for user messages (see `userMessage`), unknown types and items with nothing
@@ -26,7 +34,9 @@ enum CodexItemMapper {
             let attachmentID = "\(id):\(index)"
             switch input["type"].string {
             case "text":
-                if let text = input["text"].string, !isInjected(text) { texts.append(text) }
+                guard let text = input["text"].string else { continue }
+                if let typed = typedText(text) { texts.append(typed) }
+                attachments += mentionedFiles(in: text, id: attachmentID)
             case "localImage":
                 guard let path = input["path"].string else { continue }
                 attachments.append(Attachment(
@@ -45,6 +55,21 @@ enum CodexItemMapper {
         let message = UserMessage(text: texts.joined(separator: "\n"), attachments: attachments)
         guard !message.text.isEmpty || !message.attachments.isEmpty else { return nil }
         return TranscriptItem(id: id, timestamp: date(milliseconds: json["startedAtMs"]), content: .user(message))
+    }
+
+    /// What the user typed in a text input, without what was added around it. `nil` when nothing was.
+    static func typedText(_ text: String) -> String? {
+        var rest = Substring(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        while let tag = injectedTags.first(where: { rest.hasPrefix("<\($0)>") || rest.hasPrefix("<\($0) ") }),
+              let end = rest.firstRange(of: "</\(tag)>") {
+            rest = rest[end.upperBound...].drop(while: \.isWhitespace)
+        }
+        // The request follows a heading such as "## My request for Codex:".
+        if preambleHeadings.contains(where: rest.hasPrefix),
+           let heading = rest.firstMatch(of: /(?m)^## My request.*$/) {
+            rest = rest[heading.range.upperBound...].drop(while: \.isWhitespace)
+        }
+        return rest.isEmpty ? nil : String(rest)
     }
 
     static func history(turns: [JSON]) -> [TranscriptItem] {
@@ -341,10 +366,17 @@ enum CodexItemMapper {
         }
     }
 
-    private static func isInjected(_ text: String) -> Bool {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return injectedTags.contains { tag in
-            (text.hasPrefix("<\(tag)>") || text.hasPrefix("<\(tag) ")) && text.hasSuffix("</\(tag)>")
+    /// Codex Desktop lists attached files as "## <name>: <path>" ahead of the request. Images also
+    /// arrive as inputs of their own.
+    private static func mentionedFiles(in text: String, id: String) -> [Attachment] {
+        guard text.hasPrefix("# Files mentioned by the user") else { return [] }
+        let preamble = text.prefix(upTo: text.firstRange(of: "\n## My request")?.lowerBound ?? text.endIndex)
+        return preamble.split(separator: "\n").enumerated().compactMap { index, line in
+            guard let match = line.wholeMatch(of: /## (.+?): (\/.+)/) else { return nil }
+            let path = String(match.2)
+            guard !["png", "jpg", "jpeg", "gif", "webp"].contains((path as NSString).pathExtension.lowercased())
+            else { return nil }
+            return Attachment(id: "\(id):\(index)", kind: .file, name: String(match.1), path: path)
         }
     }
 

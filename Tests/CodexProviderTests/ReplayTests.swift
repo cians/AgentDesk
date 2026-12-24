@@ -37,7 +37,13 @@ private final class Recording: Sendable {
             guard let index = steps.firstIndex(where: { $0.key == Self.key(message) }) else { return nil }
             return steps.remove(at: index)
         }
-        guard let step else { return }
+        guard let step else {
+            // Requests the recording never made, such as unsubscribing, simply succeed.
+            if !message["id"].isNull, !message["method"].isNull {
+                transport.emit(["id": message["id"], "result": [:] as JSON])
+            }
+            return
+        }
         for answer in step.answers {
             // Responses carry the recording's request IDs.
             let isResponse = answer["method"].isNull && answer["id"] == step.recorded["id"]
@@ -143,6 +149,7 @@ private final class Recording: Sendable {
         }
 
         await provider.shutdown()
+        #expect(await events.waitUntilFinished())
         #expect(transport.wasTerminated)
     }
 

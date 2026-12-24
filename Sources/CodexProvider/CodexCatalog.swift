@@ -29,7 +29,9 @@ enum CodexCatalog {
               thread["ephemeral"].bool != true,
               thread["parentThreadId"].isNull
         else { return nil }
-        let title = [thread["name"].string, thread["preview"].string?.asSessionTitle()]
+        // The preview is the first user message as stored, injected blocks included.
+        let preview = thread["preview"].string.flatMap(CodexItemMapper.typedText)
+        let title = [thread["name"].string, preview?.asSessionTitle()]
             .compactMap(\.self)
             .first { !$0.isEmpty }
         let created = thread["createdAt"].double.map { Date(timeIntervalSince1970: $0) }

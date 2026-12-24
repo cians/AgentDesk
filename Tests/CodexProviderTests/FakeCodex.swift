@@ -30,7 +30,7 @@ final class FakeCodex: Sendable {
     func provider(interruptTimeout: Duration = .seconds(10)) -> CodexProvider {
         CodexProvider(interruptTimeout: interruptTimeout) {
             let transport = ScriptedTransport { [self] message, transport in answer(message, on: transport) }
-            state.withLock { $0.transports.append(transport) }
+            self.state.withLock { $0.transports.append(transport) }
             return transport
         }
     }

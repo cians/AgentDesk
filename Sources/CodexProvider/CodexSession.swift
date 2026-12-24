@@ -24,7 +24,8 @@ actor CodexSession: AgentSession {
     private let interruptTimeout: Duration
 
     private var turn: Turn?
-    private var endedTurnIDs: Set<String> = []
+    /// Turns given up on locally, whose late messages must not bring them back.
+    private var abandonedTurnIDs: Set<String> = []
     private var interruptWatchdog: Task<Void, Never>?
     /// The items of the running turn as the app currently shows them.
     private var shown = TranscriptBuffer()
@@ -49,7 +50,7 @@ actor CodexSession: AgentSession {
 
     /// Takes over what a resumed thread already used, so that the context is known before a turn.
     func restore(from thread: JSON) {
-        firstPrompt = thread["preview"].string
+        firstPrompt = thread["preview"].string.flatMap(CodexItemMapper.typedText)
         guard let path = thread["path"].string, let counts = RolloutReader.tokenCounts(atPath: path) else { return }
         firstRequestTokens = counts.first.inputTokens
         // A notification that arrived while resuming is newer than the file.
@@ -133,19 +134,25 @@ actor CodexSession: AgentSession {
 
     func close() async {
         guard !isClosed else { return }
-        isClosed = true
         let runningTurn = turn?.id
+        end()
+        guard await server.unregister(self), !isDisconnected else { return }
+        // Nobody will be watching, so the turn must not go on by itself.
+        if let runningTurn {
+            _ = try? await connection.call(
+                "turn/interrupt", ["threadId": key.id, "turnId": runningTurn], timeout: .seconds(5)
+            )
+        }
+        _ = try? await connection.call("thread/unsubscribe", ["threadId": key.id], timeout: .seconds(5))
+    }
+
+    /// Settles everything the app is waiting for without talking to the server, which is all there
+    /// is to do when the process is about to go.
+    func end() {
+        guard !isClosed else { return }
+        isClosed = true
         finishTurn(.interrupted)
         resolveApprovals()
-        if await server.unregister(self), !isDisconnected {
-            // Nobody will be watching, so the turn must not go on by itself.
-            if let runningTurn {
-                _ = try? await connection.call(
-                    "turn/interrupt", ["threadId": key.id, "turnId": runningTurn], timeout: .seconds(5)
-                )
-            }
-            _ = try? await connection.call("thread/unsubscribe", ["threadId": key.id], timeout: .seconds(5))
-        }
         continuation.finish()
     }
 
@@ -161,7 +168,7 @@ actor CodexSession: AgentSession {
     func receive(_ method: String, _ params: JSON) {
         guard !isClosed else { return }
         if method.hasPrefix("item/") || method == "turn/plan/updated" || method == "error",
-           let turnID = params["turnId"].string, endedTurnIDs.contains(turnID) {
+           let turnID = params["turnId"].string, abandonedTurnIDs.contains(turnID) {
             return
         }
         switch method {
@@ -186,7 +193,7 @@ actor CodexSession: AgentSession {
                   case .tool(let call) = shown[id]?.content,
                   (call.output?.utf8.count ?? 0) < Self.liveOutputLimit
             else { return }
-            emit(.textDelta(itemID: id, delta: delta))
+            emit(.textDelta(itemID: id, delta: delta.clippedForDisplay()))
         case "turn/plan/updated":
             guard let turnID = params["turnId"].string else { return }
             emit(.item(CodexItemMapper.plan(turnID: turnID, steps: params["plan"])))
@@ -221,7 +228,7 @@ actor CodexSession: AgentSession {
     /// - Returns: `false` when the request cannot be handled and needs an error reply.
     func handle(_ method: String, _ params: JSON, requestID: JSON) -> Bool {
         if isClosed { return false }
-        if let turnID = params["turnId"].string, endedTurnIDs.contains(turnID) { return false }
+        if let turnID = params["turnId"].string, abandonedTurnIDs.contains(turnID) { return false }
         let itemID = params["itemId"].string
         let changes = itemID.flatMap { announcedChanges[$0] } ?? []
         switch CodexApproval.make(method: method, params: params, requestID: requestID, changes: changes) {
@@ -261,13 +268,14 @@ actor CodexSession: AgentSession {
 
     /// The server did not confirm an interruption in time.
     private func abandonTurn(_ token: UUID) {
-        guard turn?.token == token else { return }
+        guard let turn, turn.token == token else { return }
+        if let id = turn.id { abandonedTurnIDs.insert(id) }
         finishTurn(.interrupted)
     }
 
     private func completeTurn(_ completed: JSON) {
         guard let current = turn, let id = completed["id"].string else { return }
-        guard current.id == id || current.id == nil && !endedTurnIDs.contains(id) else { return }
+        guard current.id == id || current.id == nil && !abandonedTurnIDs.contains(id) else { return }
         turn?.id = id
         let status = CodexItemMapper.turnStatus(completed["status"]) ?? .completed
         finishTurn(
@@ -282,7 +290,6 @@ actor CodexSession: AgentSession {
         turn = nil
         interruptWatchdog?.cancel()
         let turnID = current.id ?? current.token.uuidString
-        endedTurnIDs.insert(turnID)
         resolveApprovals()
         for item in shown.items {
             if let closed = CodexItemMapper.closing(item, turnStatus: status) { emit(.item(closed)) }

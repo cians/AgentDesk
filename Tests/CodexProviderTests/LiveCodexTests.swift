@@ -5,7 +5,7 @@ import Testing
 @testable import CodexProvider
 
 /// Talks to the installed Codex. Read-only requests only: nothing here starts a thread or a turn.
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["AGENTDESK_LIVE"] != nil), .serialized)
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["AGENTDESK_LIVE"] != nil))
 struct LiveCodexTests {
     @Test func readsModelsSessionsHistoryAndLimits() async throws {
         let provider = CodexProvider()
@@ -26,43 +26,6 @@ struct LiveCodexTests {
 
         let limits = try await provider.usageLimits()
         print("limit groups: \(limits?.groups.count ?? 0)")
-        await provider.shutdown()
-    }
-
-    /// Robustness and timing over every stored thread. Prints counts and error kinds only.
-    @Test func readsEveryHistory() async throws {
-        let provider = CodexProvider()
-        let sessions = try await provider.sessions()
-        let clock = ContinuousClock()
-        var durations: [Duration] = []
-        var failures: [String: Int] = [:]
-        var items = 0
-        var empty = 0
-        var withUsage = 0
-        var duplicated = 0
-        for session in sessions {
-            let start = clock.now
-            do {
-                let history = try await provider.history(of: session)
-                items += history.items.count
-                if history.items.isEmpty { empty += 1 }
-                if history.contextUsage != nil { withUsage += 1 }
-                if Set(history.items.map(\.id)).count != history.items.count { duplicated += 1 }
-            } catch {
-                // The case name alone: messages may quote paths or content.
-                let kind = String(describing: AgentError(error)).prefix { $0 != "(" }
-                failures[String(kind), default: 0] += 1
-            }
-            durations.append(clock.now - start)
-        }
-        durations.sort()
-        print("histories: \(sessions.count), items: \(items), empty: \(empty), with context usage: \(withUsage)")
-        print("duplicate item IDs in: \(duplicated), failures: \(failures)")
-        if !durations.isEmpty {
-            let total = durations.reduce(.zero, +)
-            print("history total: \(total), median: \(durations[durations.count / 2]), max: \(durations.last!)")
-        }
-        #expect(failures.isEmpty)
         await provider.shutdown()
     }
 

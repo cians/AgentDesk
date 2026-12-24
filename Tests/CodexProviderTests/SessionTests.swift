@@ -121,8 +121,7 @@ import Testing
         let provider = fake.provider()
         let session = try await provider.startSession(configuration())
         let events = EventCollector(session.events)
-        // The fake's error reply only carries code and message, like `JSONRPCPeer` needs.
-        await #expect(throws: AgentError.self) {
+        await #expect(throws: AgentError.usageLimit("You've hit your limit.")) {
             try await session.send(UserInput(text: "hi"), settings: TurnSettings())
         }
         await session.close()
@@ -359,6 +358,20 @@ import Testing
         await turn.provider.shutdown()
     }
 
+    @Test func takesUpdatesThatArriveAfterACompletedTurn() async throws {
+        let turn = try await running()
+        let item: JSON = ["type": "commandExecution", "id": "cmd", "command": "serve", "status": "inProgress"]
+        turn.notify("item/started", ["turnId": "turn-1", "item": item])
+        turn.completeTurn()
+        _ = await turn.events.turnResult()
+        turn.notify("item/completed", ["turnId": "turn-1", "item": item.setting("status", to: "failed")])
+        _ = await turn.events.first { event in
+            if case .item(let item) = event, case .tool(let call) = item.content { call.status == .failed } else { false }
+        }
+        #expect(await turn.events.transcript.tools.map(\.status) == [.failed])
+        await turn.provider.shutdown()
+    }
+
     @Test func survivesTheDeathOfTheServer() async throws {
         let turn = try await running()
         turn.notify("item/started", ["turnId": "turn-1", "item": [
@@ -393,11 +406,11 @@ import Testing
         let provider = fake.provider()
         let session = try await provider.startSession(configuration())
         let events = EventCollector(session.events)
-        async let sending: Void = session.send(UserInput(text: "hi"), settings: TurnSettings())
+        let sending = Task { try await session.send(UserInput(text: "hi"), settings: TurnSettings()) }
         _ = await fake.transport.waitForSent { $0["method"].string == "turn/start" }
         fake.transport.finish()
 
-        await #expect(throws: AgentError.processExited(.codex, detail: nil)) { try await sending }
+        await #expect(throws: AgentError.processExited(.codex, detail: nil)) { try await sending.value }
         #expect(await events.waitUntilFinished())
         #expect(await events.turnResult(timeout: .milliseconds(20)) == nil)
     }
@@ -424,6 +437,16 @@ import Testing
         #expect(await secondEvents.transcript.assistantTexts == ["for b"])
         #expect(fake.processes.count == 1)
         await provider.shutdown()
+    }
+
+    @Test func shutdownEndsTurnsAndTerminatesTheServer() async throws {
+        let turn = try await running()
+        await turn.provider.shutdown()
+
+        #expect(await turn.events.turnResult()?.status == .interrupted)
+        #expect(await turn.events.waitUntilFinished())
+        #expect(turn.fake.transport.wasTerminated)
+        #expect(turn.fake.sent("thread/unsubscribe").isEmpty)
     }
 
     @Test func closingUnsubscribesWithoutArchiving() async throws {
