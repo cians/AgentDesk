@@ -9,7 +9,8 @@ final class ModelCatalog {
     private(set) var statuses: [ProviderID: ProviderStatus] = [:]
     /// Why the last attempt to list models failed.
     private(set) var errors: [ProviderID: String] = [:]
-    private(set) var loading: Set<ProviderID> = []
+    /// The provider instances being queried.
+    private var loads: [ProviderID: any AgentProvider] = [:]
     private(set) var limits: [ProviderID: UsageLimits] = [:]
     private(set) var loadingLimits: Set<ProviderID> = []
     /// Slash commands announced by the most recent session of each provider.
@@ -18,6 +19,8 @@ final class ModelCatalog {
     init(cachedModels: [ProviderID: [ModelInfo]] = [:]) {
         models = cachedModels
     }
+
+    func isLoading(_ provider: ProviderID) -> Bool { loads[provider] != nil }
 
     func models(of provider: ProviderID) -> [ModelInfo] { models[provider] ?? [] }
 
@@ -33,17 +36,23 @@ final class ModelCatalog {
 
     func load(_ provider: any AgentProvider, refresh: Bool) async {
         let id = provider.id
-        guard loading.insert(id).inserted else { return }
-        defer { loading.remove(id) }
+        guard loads[id] !== provider else { return }
+        loads[id] = provider
         async let status = provider.status()
-        do {
-            let loaded = try await provider.models(refresh: refresh)
-            models[id] = loaded
+        let loaded: Result<[ModelInfo], any Error>
+        do { loaded = .success(try await provider.models(refresh: refresh)) } catch { loaded = .failure(error) }
+        let currentStatus = await status
+        // The provider may have been replaced in the meantime.
+        guard loads[id] === provider else { return }
+        loads[id] = nil
+        statuses[id] = currentStatus
+        switch loaded {
+        case .success(let list):
+            models[id] = list
             errors[id] = nil
-        } catch {
+        case .failure(let error):
             errors[id] = AgentError(error).localizedDescription
         }
-        statuses[id] = await status
     }
 
     /// Reloads the quota unless it was fetched moments ago.

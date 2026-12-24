@@ -73,7 +73,7 @@ private struct ClientSection: View {
         let status = app.catalog.statuses[id]
         Section {
             LabeledContent {
-                if app.catalog.loading.contains(id) {
+                if app.catalog.isLoading(id) {
                     ProgressView().controlSize(.small)
                 } else {
                     Button("重新检测") { Task { await app.reloadModels(of: id) } }

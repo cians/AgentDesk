@@ -148,7 +148,7 @@ private struct ModelPicker: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        if app.catalog.loading.contains(provider) {
+        if app.catalog.isLoading(provider) {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("正在读取模型…").foregroundStyle(.secondary)

@@ -16,6 +16,12 @@ struct Draft: Equatable {
         UserInput(text: text.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
     }
 
+    /// Puts messages that were not sent in front of what is being typed.
+    mutating func prepend(_ inputs: [UserInput]) {
+        text = (inputs.map(\.text) + [text]).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        attachments = inputs.flatMap(\.attachments) + attachments
+    }
+
     mutating func attach(_ urls: [URL]) {
         for url in urls where !attachments.contains(where: { $0.path == url.path }) {
             let isImage = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false

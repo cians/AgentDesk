@@ -260,9 +260,11 @@ private struct EndpointEditor: View {
     }
 
     private func test() {
+        // The list may be edited before the answer arrives.
+        guard let model = endpoint.models.first else { return }
         perform(.testing) {
-            try await app.apiProvider.testConnection(endpoint, modelID: endpoint.models[0].id, apiKey: enteredKey)
-            return "\(endpoint.models[0].displayName) 连接正常"
+            try await app.apiProvider.testConnection(endpoint, modelID: model.id, apiKey: enteredKey)
+            return "\(model.displayName) 连接正常"
         }
     }
 

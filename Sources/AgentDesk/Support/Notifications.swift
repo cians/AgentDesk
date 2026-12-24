@@ -29,5 +29,5 @@ enum Notifications {
     }
 
     /// The notification centre traps when the process is not running from an app bundle.
-    static var isAvailable: Bool { Bundle.main.bundleIdentifier != nil }
+    static let isAvailable = Bundle.main.bundleURL.pathExtension == "app"
 }

@@ -29,8 +29,10 @@ final class AppModel {
     private(set) var selection: Selection = .newSession(project: nil)
     /// Conversations opened during this launch, by session.
     private(set) var conversations: [SessionKey: Conversation] = [:]
-    /// A new conversation whose session is still being created.
+    /// The visible conversation while its session is still being created.
     private(set) var startingConversation: Conversation?
+    /// Every conversation without a session yet, including those the user has navigated away from.
+    private var pendingConversations: [Conversation] = []
     var searchText = "" { didSet { rebuildSidebar() } }
     /// Model, effort and permission mode of the next new session.
     var newSessionSettings = TurnSettings()
@@ -49,6 +51,8 @@ final class AppModel {
     @ObservationIgnored private let makeProviders: (LibraryState) -> [any AgentProvider]
     @ObservationIgnored private var lastRefresh = Date.distantPast
     @ObservationIgnored private var sidebarTask: Task<Void, Never>?
+    /// Replaced providers that still have work to finish.
+    @ObservationIgnored private var retiredProviders: [any AgentProvider] = []
 
     /// - Parameter makeProviders: Creates the CLI-backed providers; called again when the user
     ///   changes an executable path.
@@ -127,7 +131,7 @@ final class AppModel {
 
     /// If the selected conversation was continued in another front end, show the new messages.
     private func reloadChangedConversation() async {
-        guard let conversation = currentConversation, !conversation.isRunning, conversation.phase == .ready,
+        guard let conversation = currentConversation, !conversation.isBusy, conversation.phase == .ready,
               let key = conversation.key, let summary = summary(of: key),
               summary.updatedAt.timeIntervalSince(conversation.lastActivity) > 5
         else { return }
@@ -187,14 +191,14 @@ final class AppModel {
 
     func showNewSession(project: String? = nil) {
         focusRequests += 1
-        startingConversation = nil
+        leaveStartingConversation()
         selection = .newSession(project: project)
         currentConversationChanged()
     }
 
     func open(_ key: SessionKey) {
         guard selection != .session(key), let summary = summary(of: key) else { return }
-        startingConversation = nil
+        leaveStartingConversation()
         selection = .session(key)
         updateLibrary { $0[session: key].lastViewedAt = .now }
         if conversations[key] == nil {
@@ -206,10 +210,29 @@ final class AppModel {
             )
             observe(conversation)
             conversations[key] = conversation
-            Task { await conversation.loadHistory(of: summary) }
+            Task { await conversation.loadHistory() }
+        } else {
+            // It may have been continued elsewhere while another conversation was visible.
+            Task { await reloadChangedConversation() }
         }
         currentConversationChanged()
     }
+
+    /// It keeps starting in the background, unless that has failed already.
+    private func leaveStartingConversation() {
+        guard let conversation = startingConversation else { return }
+        startingConversation = nil
+        conversation.detach()
+        if !conversation.isRunning { abandon(conversation) }
+    }
+
+    /// Drops a conversation that never got a session, but not what the user wrote.
+    private func abandon(_ conversation: Conversation) {
+        pendingConversations.removeAll { $0 === conversation }
+        newSessionDraft.prepend([conversation.unsent.input])
+    }
+
+    private var allConversations: [Conversation] { conversations.values + pendingConversations }
 
     private func currentConversationChanged() {
         for conversation in conversations.values where conversation !== currentConversation { conversation.detach() }
@@ -239,7 +262,7 @@ final class AppModel {
     /// Live sessions cost a process each; keep only the running and the most recent ones.
     private func disconnectIdleConversations() {
         let idle = conversations.values
-            .filter { $0.isConnected && !$0.isRunning && $0 !== currentConversation }
+            .filter { $0.isConnected && !$0.isBusy && $0 !== currentConversation }
             .sorted { $0.lastActivity > $1.lastActivity }
         for conversation in idle.dropFirst(3) { Task { await conversation.disconnect() } }
     }
@@ -271,6 +294,7 @@ final class AppModel {
             $0.lastProvider = newSessionProvider
         }
         observe(conversation)
+        pendingConversations.append(conversation)
         startingConversation = conversation
         attach(conversation)
         conversation.submit(input)
@@ -286,6 +310,7 @@ final class AppModel {
     private func handle(_ change: Conversation.Change, of conversation: Conversation) {
         switch change {
         case .sessionCreated(let key):
+            pendingConversations.removeAll { $0 === conversation }
             conversations[key] = conversation
             touch(conversation)
             if startingConversation === conversation {
@@ -300,7 +325,18 @@ final class AppModel {
             catalog.commands[conversation.provider] = commands
         case .approvalRequested:
             Notifications.post(for: conversation, body: "需要你的批准", isVisible: isVisible(conversation))
+        case .agentReplaced:
+            Task { await shutDownRetiredProviders() }
         case .turnFinished(let result):
+            if conversation.key == nil {
+                // Visible failures are explained in the conversation itself.
+                guard startingConversation !== conversation else { return }
+                abandon(conversation)
+                if let error = result.error {
+                    alert = "会话「\(conversation.title)」没有启动：\(error.localizedDescription)\n内容已放回新会话的输入框。"
+                }
+                return
+            }
             touch(conversation)
             if result.status != .interrupted {
                 Notifications.post(
@@ -399,8 +435,7 @@ final class AppModel {
         updateLibrary { $0[session: key].isArchived = true }
         if selectedKey == key { showNewSession() }
         if let conversation = conversations.removeValue(forKey: key) {
-            conversation.interrupt()
-            Task { await conversation.disconnect() }
+            Task { await conversation.close() }
         }
     }
 
@@ -451,32 +486,38 @@ final class AppModel {
 
     func executablePath(of id: ProviderID) -> String { library.executablePaths[id.rawValue] ?? "" }
 
-    /// Applies a new executable path and restarts the affected providers. Running turns are kept
-    /// on the old provider until they finish.
+    /// Applies a new executable path by replacing the client's provider. Conversations that are at
+    /// work stay with the old one until they are done.
     func setExecutablePath(_ path: String, of id: ProviderID) async {
         guard path != executablePath(of: id) else { return }
         updateLibrary { $0.executablePaths[id.rawValue] = path.isEmpty ? nil : path }
-        let old = providers
-        providers = makeProviders(library) + [apiProvider]
-        conversations = conversations.filter { $0.value.isRunning || $0.value === currentConversation }
-        for provider in old where provider.id != .api && !conversations.values.contains(where: { $0.provider == provider.id }) {
-            await provider.shutdown()
-        }
-        await catalog.load(provider(id), refresh: true)
+        guard let index = providers.firstIndex(where: { $0.id == id }),
+              let replacement = makeProviders(library).first(where: { $0.id == id })
+        else { return }
+        retiredProviders.append(providers[index])
+        providers[index] = replacement
+        for conversation in allConversations where conversation.provider == id { conversation.use(replacement) }
+        await shutDownRetiredProviders()
+        await catalog.load(replacement, refresh: true)
         await refreshSessions(of: [id])
+    }
+
+    private func shutDownRetiredProviders() async {
+        let unused = retiredProviders.filter { provider in !allConversations.contains { $0.isUsing(provider) } }
+        retiredProviders.removeAll { provider in unused.contains { $0 === provider } }
+        for provider in unused { await provider.shutdown() }
     }
 
     // MARK: Quitting
 
-    var runningCount: Int {
-        conversations.values.count(where: \.isRunning) + (startingConversation?.isRunning == true ? 1 : 0)
-    }
+    /// Conversations with work that quitting would interrupt.
+    var busyCount: Int { allConversations.count(where: \.isBusy) }
 
     func shutdown() async {
         await store.save(library)
         await store.flush()
         await withTaskGroup { group in
-            for provider in providers { group.addTask { await provider.shutdown() } }
+            for provider in providers + retiredProviders { group.addTask { await provider.shutdown() } }
         }
     }
 }

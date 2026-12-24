@@ -76,6 +76,13 @@ final class SubagentPanel {
         }
     }
 
+    /// The session is gone and took its agents along.
+    func stopAll() {
+        for agent in known.values where !agent.status.isFinished { known[agent.id]?.status = .cancelled }
+        agents = agents.map { known[$0.id] ?? $0 }
+        updateRunningIndicator()
+    }
+
     // MARK: Navigation
 
     /// - Parameter nested: Opened from the transcript of the visible agent.

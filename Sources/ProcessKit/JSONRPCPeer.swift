@@ -14,8 +14,11 @@ public struct RPCError: LocalizedError, Sendable, Hashable {
 
     public var errorDescription: String? { message }
 
-    public static let connectionClosed = RPCError(code: -32_000, message: "连接已关闭")
-    public static let timedOut = RPCError(code: -32_001, message: "请求超时")
+    // Local failures. The codes lie outside the range JSON-RPC reserves, so that they cannot be
+    // mistaken for an answer; ACP, for one, uses -32000 for "authentication required".
+    public static let connectionClosed = RPCError(code: 1, message: "连接已关闭")
+    public static let timedOut = RPCError(code: 2, message: "请求超时")
+    public static let cancelled = RPCError(code: 3, message: "已取消")
 }
 
 /// Bidirectional JSON-RPC 2.0 over a `LineTransport`.
@@ -73,7 +76,7 @@ public actor JSONRPCPeer {
                 write(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
             }
         } onCancel: {
-            Task { [weak self] in await self?.fail(id, with: RPCError(code: -32_002, message: "已取消")) }
+            Task { [weak self] in await self?.fail(id, with: .cancelled) }
         }
     }
 
@@ -89,6 +92,7 @@ public actor JSONRPCPeer {
         write(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
     }
 
+    /// Sent right away, so it may overtake a `submit` that has not returned yet.
     public nonisolated func notify(_ method: String, _ params: JSON? = nil) {
         write(["jsonrpc": "2.0", "method": method, "params": params])
     }

@@ -54,6 +54,9 @@ public final class TranscriptController {
         reset(items, sessionID: sessionID, workingDirectory: workingDirectory, runningSince: runningSince)
     }
 
+    /// What is shown, or about to be.
+    var items: [TranscriptItem] { buffer.items }
+
     /// Inserts the item, or replaces the one with the same ID.
     public func upsert(_ item: TranscriptItem) {
         buffer.upsert(item)

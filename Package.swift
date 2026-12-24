@@ -59,5 +59,10 @@ let package = Package(
         .testTarget(name: "APIProviderTests", dependencies: ["APIProvider", "TestSupport"]),
         .testTarget(name: "TranscriptUITests", dependencies: ["AgentCore", "TranscriptUI"]),
         .testTarget(name: "SessionLibraryTests", dependencies: ["SessionLibrary"]),
+        .testTarget(
+            name: "AgentDeskTests",
+            dependencies: ["AgentDesk", "TranscriptUI"],
+            swiftSettings: [.defaultIsolation(MainActor.self)]
+        ),
     ]
 )

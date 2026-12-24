@@ -16,21 +16,30 @@ final class Conversation: Identifiable {
     let provider: ProviderID
     /// Working directory of the session.
     let directory: String
-    /// `nil` until a new session has been created by the client.
-    private(set) var key: SessionKey?
     private(set) var phase: Phase
     private(set) var title: String
     /// Start of the running turn; `nil` when idle.
     private(set) var runningSince: Date?
     private(set) var approvals: [ApprovalRequest] = []
     private(set) var contextUsage: ContextUsage?
-    /// Messages sent while a turn is running; delivered one by one when it ends.
+    /// Messages that have to wait for the running turn or the history; delivered one by one.
     private(set) var queue: [UserInput] = []
     var settings: TurnSettings
     var draft = Draft()
     let subagents = SubagentPanel()
 
+    /// How the client knows the session; `nil` until it has created one.
+    private var summary: SessionSummary?
+    /// Agents of the live session that have not reported back. The history may call others running
+    /// that died with an earlier process.
+    private var workingSubagents: Set<Subagent.ID> = []
+
+    var key: SessionKey? { summary?.key }
     var isRunning: Bool { runningSince != nil }
+
+    /// Something would be lost if the live session went away: a turn, a background agent, or a
+    /// question somebody still has to answer.
+    var isBusy: Bool { isRunning || !approvals.isEmpty || !workingSubagents.isEmpty }
 
     /// Reports state changes that concern the rest of the app.
     @ObservationIgnored var onChange: ((Change) -> Void)?
@@ -42,25 +51,33 @@ final class Conversation: Identifiable {
         case turnStarted
         case turnFinished(TurnResult)
         case approvalRequested
+        /// The provider passed to `use(_:)` has taken over.
+        case agentReplaced
     }
 
-    @ObservationIgnored private let agent: any AgentProvider
+    @ObservationIgnored private var agent: any AgentProvider
+    /// Takes over as soon as the conversation is no longer busy.
+    @ObservationIgnored private var nextAgent: (any AgentProvider)?
     @ObservationIgnored fileprivate var transcript = TranscriptBuffer()
     @ObservationIgnored private weak var view: TranscriptController?
     @ObservationIgnored private var session: (any AgentSession)?
-    @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var turnTask: Task<Void, Never>?
+    /// Stop was pressed; the client may not know the turn yet, so it is told again once it does.
+    @ObservationIgnored private var isStopRequested = false
+    @ObservationIgnored private var isClosed = false
+    /// The first message, kept until the session exists so that it can be given back.
+    @ObservationIgnored private var firstInput: UserInput?
     /// End of the last activity produced here; later changes in the client's store came from elsewhere.
     @ObservationIgnored private(set) var lastActivity = Date.now
 
-    /// A conversation the client already knows. Call `loadHistory(of:)` next.
+    /// A conversation the client already knows. Call `loadHistory()` next.
     init(existing summary: SessionSummary, agent: any AgentProvider, directory: String, settings: TurnSettings) {
         provider = summary.key.provider
-        key = summary.key
         title = summary.title
         self.directory = directory
         self.agent = agent
         self.settings = settings
+        self.summary = summary
         phase = .loading
         connectSubagentPanel()
     }
@@ -80,13 +97,13 @@ final class Conversation: Identifiable {
 
     private func connectSubagentPanel() {
         subagents.loadHistory = { [weak self] id in
-            guard let self, let key else { return [] }
-            let summary = SessionSummary(key: key, title: title, directory: directory, updatedAt: lastActivity)
+            guard let self, let summary else { return [] }
             return try await agent.subagentHistory(id, of: summary).items
         }
     }
 
-    func loadHistory(of summary: SessionSummary) async {
+    func loadHistory() async {
+        guard let summary else { return }
         phase = .loading
         do {
             let history = try await agent.history(of: summary)
@@ -99,13 +116,18 @@ final class Conversation: Identifiable {
             phase = .failed(AgentError(error).localizedDescription)
         }
         showTranscript()
+        adoptNextAgentIfIdle()
+        if phase == .ready { startNextInQueue() } else { returnQueueToDraft() }
     }
 
     /// Drops the live session and rereads the history after the session was continued elsewhere.
     func reload(from summary: SessionSummary) async {
-        guard !isRunning else { return }
+        guard !isBusy, phase != .loading else { return }
+        self.summary = summary
+        // Before the first suspension: messages sent from now on have to wait for the history.
+        phase = .loading
         await disconnect()
-        await loadHistory(of: summary)
+        await loadHistory()
     }
 
     // MARK: Transcript view
@@ -140,13 +162,29 @@ final class Conversation: Identifiable {
 
     // MARK: Turns
 
-    /// Sends the draft, or queues it while a turn is running.
+    /// Sends the message, or queues it while a turn is running or the history is not there yet.
     func submit(_ input: UserInput) {
-        if isRunning {
-            queue.append(input)
-        } else {
-            start(input)
-        }
+        guard isRunning || phase != .ready else { return start(input) }
+        queue.append(input)
+        // Without its history a session cannot be continued sensibly, so try to read it again.
+        if case .failed = phase { Task { await loadHistory() } }
+    }
+
+    private func startNextInQueue() {
+        if !isRunning, !queue.isEmpty { start(queue.removeFirst()) }
+    }
+
+    /// Messages that will not be sent are still the user's text.
+    private func returnQueueToDraft() {
+        draft.prepend(queue)
+        queue.removeAll()
+    }
+
+    /// Everything written here that no client has received.
+    var unsent: Draft {
+        var unsent = draft
+        unsent.prepend([firstInput].compactMap(\.self) + queue)
+        return unsent
     }
 
     func removeFromQueue(at index: Int) {
@@ -161,6 +199,8 @@ final class Conversation: Identifiable {
             timestamp: now,
             content: .user(UserMessage(text: input.text, attachments: input.attachments))
         ))
+        isStopRequested = false
+        if key == nil { firstInput = input }
         beginTurn(at: now)
         view?.scrollToBottom()
         turnTask = Task {
@@ -168,6 +208,7 @@ final class Conversation: Identifiable {
                 let session = try await connect()
                 try Task.checkCancellation()
                 try await session.send(input, settings: settings)
+                if isStopRequested { await session.interrupt() }
             } catch {
                 let status: TurnSummary.Status = Task.isCancelled ? .interrupted : .failed
                 let failure = AgentError(error)
@@ -186,8 +227,9 @@ final class Conversation: Identifiable {
     }
 
     func interrupt() {
-        queue.removeAll()
-        if let session, turnTask?.isCancelled == false {
+        returnQueueToDraft()
+        isStopRequested = true
+        if let session {
             Task { await session.interrupt() }
         } else {
             turnTask?.cancel()
@@ -216,7 +258,9 @@ final class Conversation: Identifiable {
         approvals.removeAll { $0.subagentID.map { subagents.isRunning($0) } != true }
         view?.setRunning(since: nil)
         onChange?(.turnFinished(result))
-        if result.status == .completed, !queue.isEmpty { start(queue.removeFirst()) }
+        adoptNextAgentIfIdle()
+        // Stopping empties the queue, so whatever is in it after an interruption was meant to follow.
+        if result.status == .failed { returnQueueToDraft() } else { startNextInQueue() }
     }
 
     /// Some clients put the failure into the transcript themselves.
@@ -239,37 +283,101 @@ final class Conversation: Identifiable {
         if let session { return session }
         let configuration = SessionConfiguration(directory: directory, resuming: key?.id, settings: settings)
         let created = try await agent.startSession(configuration)
+        if isClosed {
+            await created.close()
+            throw CancellationError()
+        }
         session = created
-        if key == nil {
-            key = created.key
+        if summary == nil {
+            summary = SessionSummary(key: created.key, title: title, directory: directory, updatedAt: .now)
+            firstInput = nil
             onChange?(.sessionCreated(created.key))
         }
-        eventTask = Task { [weak self] in
-            for await event in created.events { self?.handle(event) }
+        Task { [weak self] in
+            for await event in created.events {
+                // A session that was let go may still settle its affairs; nobody is interested.
+                guard let self, session === created else { continue }
+                handle(event)
+            }
             self?.sessionEnded(created)
         }
         return created
     }
 
-    /// Releases the client's resources; the next message reconnects.
+    /// Releases the client's resources unless they are needed; the next message reconnects.
     func disconnect() async {
-        guard let session, !isRunning else { return }
+        guard let session, !isBusy else { return }
         self.session = nil
-        eventTask?.cancel()
         await session.close()
+    }
+
+    /// Ends the live session whatever it is doing. The conversation cannot be used afterwards.
+    func close() async {
+        isClosed = true
+        queue.removeAll()
+        turnTask?.cancel()
+        guard let session else { return }
+        self.session = nil
+        await session.interrupt()
+        await session.close()
+    }
+
+    /// Continues with another instance of the same client, e.g. after its path was changed.
+    func use(_ agent: any AgentProvider) {
+        nextAgent = agent
+        adoptNextAgentIfIdle()
+    }
+
+    func isUsing(_ provider: any AgentProvider) -> Bool { agent === provider }
+
+    private func adoptNextAgentIfIdle() {
+        guard let next = nextAgent, !isBusy, phase != .loading else { return }
+        let old = session
+        nextAgent = nil
+        session = nil
+        agent = next
+        Task {
+            await old?.close()
+            onChange?(.agentReplaced)
+        }
     }
 
     private func sessionEnded(_ ended: any AgentSession) {
         guard session === ended else { return }
         session = nil
+        // Nobody is left to answer or to finish the background work.
+        approvals.removeAll()
+        stopSubagents()
         // Normally the session reports the end of the turn before it goes away.
         if isRunning { finishTurn(TurnResult(status: .failed, error: .processExited(provider, detail: nil))) }
+    }
+
+    private func stopSubagents() {
+        workingSubagents.removeAll()
+        subagents.stopAll()
+        for var item in transcript.items {
+            guard case .tool(var call) = item.content, call.subagents.contains(where: { !$0.status.isFinished })
+            else { continue }
+            for index in call.subagents.indices where !call.subagents[index].status.isFinished {
+                call.subagents[index].status = .cancelled
+            }
+            item.content = .tool(call)
+            add(item)
+        }
+    }
+
+    private func trackSubagents(in item: TranscriptItem) {
+        guard case .tool(let call) = item.content else { return }
+        for agent in call.subagents {
+            if agent.status.isFinished { workingSubagents.remove(agent.id) } else { workingSubagents.insert(agent.id) }
+        }
     }
 
     private func handle(_ event: AgentEvent) {
         switch event {
         case .item(let item):
             add(item)
+            trackSubagents(in: item)
         case .textDelta(let itemID, let delta):
             transcript.append(delta, to: itemID)
             view?.append(delta, to: itemID)
@@ -299,6 +407,7 @@ final class Conversation: Identifiable {
         case .subagent(let id, let event):
             subagents.receive(event, from: id)
         }
+        adoptNextAgentIfIdle()
     }
 
     /// Asks the live session for its most detailed breakdown.

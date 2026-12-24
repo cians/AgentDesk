@@ -31,10 +31,7 @@ struct ConversationView: View {
                     } description: {
                         Text(message)
                     } actions: {
-                        Button("重试") {
-                            guard let key = conversation.key, let summary = app.summary(of: key) else { return }
-                            Task { await conversation.loadHistory(of: summary) }
-                        }
+                        Button("重试") { Task { await conversation.loadHistory() } }
                     }
                 case .ready:
                     EmptyView()
@@ -50,10 +47,10 @@ struct ConversationView: View {
                     conversation: conversation,
                     placeholder: conversation.isRunning ? "继续输入，当前任务完成后发送" : "继续对话"
                 ) {
-                    conversation.submit(conversation.draft.input)
+                    let input = conversation.draft.input
                     conversation.draft = Draft()
+                    conversation.submit(input)
                 }
-                .disabled(conversation.phase == .loading)
             }
             .frame(maxWidth: Theme.contentWidth)
             .padding(.horizontal, 20)

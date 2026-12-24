@@ -118,9 +118,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let app else { return .terminateNow }
-        if app.runningCount > 0 {
+        if app.busyCount > 0 {
             let alert = NSAlert()
-            alert.messageText = "还有 \(app.runningCount) 个会话正在运行"
+            alert.messageText = "还有 \(app.busyCount) 个会话正在运行"
             alert.informativeText = "退出会中断它们。已完成的内容会保留。"
             alert.addButton(withTitle: "退出")
             alert.addButton(withTitle: "取消")
