@@ -15,6 +15,8 @@ public struct ApprovalRequest: Identifiable, Sendable, Hashable {
     public var id: String
     /// The transcript item this request belongs to, when there is one.
     public var itemID: String?
+    /// Set when a sub-agent asks rather than the main agent.
+    public var subagentID: Subagent.ID?
     public var subject: Subject
     /// The agent's justification.
     public var reason: String?
@@ -24,12 +26,14 @@ public struct ApprovalRequest: Identifiable, Sendable, Hashable {
     public init(
         id: String,
         itemID: String? = nil,
+        subagentID: Subagent.ID? = nil,
         subject: Subject,
         reason: String? = nil,
         sessionGrantLabel: String? = nil
     ) {
         self.id = id
         self.itemID = itemID
+        self.subagentID = subagentID
         self.subject = subject
         self.reason = reason
         self.sessionGrantLabel = sessionGrantLabel

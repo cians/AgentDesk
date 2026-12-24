@@ -109,6 +109,9 @@ public struct ToolCall: Codable, Sendable, Hashable {
     public var fileChanges: [FileChange]
     public var status: Status
     public var durationMs: Int?
+    /// The agents this call started or addressed. Providers emit the item again when one of them
+    /// changes its status, even after the call itself has finished.
+    public var subagents: [Subagent]
 
     public init(
         kind: Kind,
@@ -120,7 +123,8 @@ public struct ToolCall: Codable, Sendable, Hashable {
         exitCode: Int? = nil,
         fileChanges: [FileChange] = [],
         status: Status = .running,
-        durationMs: Int? = nil
+        durationMs: Int? = nil,
+        subagents: [Subagent] = []
     ) {
         self.kind = kind
         self.name = name
@@ -132,6 +136,7 @@ public struct ToolCall: Codable, Sendable, Hashable {
         self.fileChanges = fileChanges
         self.status = status
         self.durationMs = durationMs
+        self.subagents = subagents
     }
 }
 

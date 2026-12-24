@@ -104,6 +104,7 @@ public struct ProjectResolver: Sendable {
             home.appending("Documents"),
             home.appending("Downloads"),
             home.appending("Library", "Mobile Documents"),
+            home.appending("Library", "CloudStorage"),
             DirectoryPath(components: ["Volumes"]),
         ]
         return guarded.contains(where: path.isWithin)

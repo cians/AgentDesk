@@ -1,1 +1,26 @@
 <!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src agentdesk-transcript://app; style-src agentdesk-transcript://app; img-src agentdesk-transcript://file data:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="transcript.css">
+</head>
+<body>
+<main id="transcript">
+  <div id="turns"></div>
+  <div id="working" hidden><span class="shimmer">正在处理</span><span id="elapsed"></span></div>
+</main>
+<button id="jump" type="button" aria-label="滚动到底部" hidden></button>
+<div id="lightbox" role="dialog" aria-modal="true" aria-label="图片预览" hidden><img alt=""></div>
+<script src="vendor/markdown-it.min.js"></script>
+<script src="vendor/highlight.min.js"></script>
+<script src="vendor/highlight-dockerfile.min.js"></script>
+<script src="core.js"></script>
+<script src="markdown.js"></script>
+<script src="tools.js"></script>
+<script src="turns.js"></script>
+<script src="transcript.js"></script>
+</body>
+</html>

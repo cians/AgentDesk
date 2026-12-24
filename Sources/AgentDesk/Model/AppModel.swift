@@ -1,0 +1,478 @@
+import AgentCore
+import AppKit
+import APIProvider
+import Foundation
+import Observation
+import SessionLibrary
+import TranscriptUI
+
+/// Root of the app's state: providers, sidebar, navigation and open conversations.
+@Observable
+final class AppModel {
+    enum Selection: Hashable {
+        /// The new-session page. `project == nil` starts a session without a directory.
+        case newSession(project: String?)
+        case session(SessionKey)
+    }
+
+    let paths: AppPaths
+    let catalog: ModelCatalog
+    let transcriptController = TranscriptController()
+    /// Shows the selected sub-agent in the side panel.
+    let subagentTranscriptController = TranscriptController()
+    let apiProvider: APIProvider
+
+    private(set) var providers: [any AgentProvider]
+    private(set) var library: LibraryState
+    private(set) var sidebar = SidebarContent()
+    private(set) var isRefreshing = false
+    private(set) var selection: Selection = .newSession(project: nil)
+    /// Conversations opened during this launch, by session.
+    private(set) var conversations: [SessionKey: Conversation] = [:]
+    /// A new conversation whose session is still being created.
+    private(set) var startingConversation: Conversation?
+    var searchText = "" { didSet { rebuildSidebar() } }
+    /// Model, effort and permission mode of the next new session.
+    var newSessionSettings = TurnSettings()
+    var newSessionProvider = ProviderID.claude
+    var newSessionDraft = Draft()
+    /// A problem that does not belong to a conversation.
+    var alert: String?
+
+    @ObservationIgnored private var sessions: [ProviderID: [SessionSummary]] = [:]
+    /// Sessions created here that the client may not list yet.
+    @ObservationIgnored private var ownSessions: [SessionKey: SessionSummary] = [:]
+    @ObservationIgnored private let store: LibraryStore
+    @ObservationIgnored private let resolver: ProjectResolver
+    @ObservationIgnored private let makeProviders: (LibraryState) -> [any AgentProvider]
+    @ObservationIgnored private var lastRefresh = Date.distantPast
+    @ObservationIgnored private var sidebarTask: Task<Void, Never>?
+
+    /// - Parameter makeProviders: Creates the CLI-backed providers; called again when the user
+    ///   changes an executable path.
+    init(
+        paths: AppPaths,
+        library: LibraryState,
+        store: LibraryStore,
+        apiProvider: APIProvider,
+        makeProviders: @escaping (LibraryState) -> [any AgentProvider]
+    ) {
+        self.paths = paths
+        self.library = library
+        self.store = store
+        self.apiProvider = apiProvider
+        self.makeProviders = makeProviders
+        providers = makeProviders(library) + [apiProvider]
+        resolver = ProjectResolver(workspacesRoot: paths.workspaces.path)
+        let cache = LaunchCache.load(from: paths.snapshotCache)
+        sessions = cache.sessions
+        catalog = ModelCatalog(cachedModels: cache.models)
+        newSessionSettings = library.lastSettings ?? TurnSettings()
+        newSessionProvider = library.lastProvider ?? .claude
+        rebuildSidebar()
+    }
+
+    func provider(_ id: ProviderID) -> any AgentProvider {
+        // Every ProviderID is constructed in `init`.
+        providers.first { $0.id == id }!
+    }
+
+    // MARK: Loading
+
+    func start() async {
+        await withTaskGroup { group in
+            for provider in providers { group.addTask { await self.catalog.load(provider, refresh: false) } }
+            group.addTask { await self.refreshSessions() }
+        }
+        adoptAvailableModel()
+        saveLaunchCache()
+    }
+
+    /// Rereads the clients' session lists.
+    func refreshSessions(of ids: Set<ProviderID>? = nil) async {
+        if ids == nil {
+            guard !isRefreshing else { return }
+            isRefreshing = true
+        }
+        defer { if ids == nil { isRefreshing = false } }
+        lastRefresh = .now
+        await withTaskGroup(of: (ProviderID, [SessionSummary]?).self) { group in
+            for provider in providers where ids?.contains(provider.id) ?? true {
+                group.addTask { (provider.id, try? await provider.sessions()) }
+            }
+            for await (id, list) in group {
+                // Keep showing the previous list when a client cannot be queried right now.
+                guard let list else { continue }
+                sessions[id] = list
+                for summary in list { ownSessions[summary.key] = nil }
+                rebuildSidebar()
+            }
+        }
+        await reloadChangedConversation()
+    }
+
+    /// Called when the app becomes active.
+    func refreshIfStale() {
+        guard lastRefresh.timeIntervalSinceNow < -10 else { return }
+        Task { await refreshSessions() }
+    }
+
+    func reloadModels(of id: ProviderID) async {
+        await catalog.load(provider(id), refresh: true)
+        adoptAvailableModel()
+        saveLaunchCache()
+    }
+
+    /// If the selected conversation was continued in another front end, show the new messages.
+    private func reloadChangedConversation() async {
+        guard let conversation = currentConversation, !conversation.isRunning, conversation.phase == .ready,
+              let key = conversation.key, let summary = summary(of: key),
+              summary.updatedAt.timeIntervalSince(conversation.lastActivity) > 5
+        else { return }
+        await conversation.reload(from: summary)
+    }
+
+    private func saveLaunchCache() {
+        var cache = LaunchCache(models: catalog.models)
+        // Automated runs can number in the thousands and are hidden by default.
+        cache.sessions = sessions.mapValues { list in Array(list.lazy.filter { !$0.isAutomated }.prefix(500)) }
+        let file = paths.snapshotCache
+        Task.detached(priority: .utility) { cache.save(to: file) }
+    }
+
+    // MARK: Sidebar
+
+    var allSessions: [SessionSummary] { sessions.values.flatMap(\.self) + ownSessions.values }
+
+    func summary(of key: SessionKey) -> SessionSummary? {
+        sessions[key.provider]?.first { $0.key == key } ?? ownSessions[key]
+    }
+
+    private func rebuildSidebar() {
+        let input = (allSessions, library, resolver, searchText, selectedKey)
+        sidebarTask?.cancel()
+        sidebarTask = Task {
+            let content = await Task.detached(priority: .userInitiated) {
+                SidebarContent.build(
+                    sessions: input.0, state: input.1, resolver: input.2, query: input.3, selected: input.4
+                )
+            }.value
+            if !Task.isCancelled { sidebar = content }
+        }
+    }
+
+    func projectPath(for directory: String?) -> String? { resolver.projectPath(for: directory) }
+
+    private func updateLibrary(_ change: (inout LibraryState) -> Void) {
+        change(&library)
+        rebuildSidebar()
+        Task { [store, library] in await store.save(library) }
+    }
+
+    // MARK: Navigation
+
+    var selectedKey: SessionKey? {
+        if case .session(let key) = selection { key } else { nil }
+    }
+
+    var currentConversation: Conversation? {
+        selectedKey.flatMap { conversations[$0] } ?? startingConversation
+    }
+
+    var newSessionProject: String? {
+        if case .newSession(let project) = selection { project } else { nil }
+    }
+
+    func showNewSession(project: String? = nil) {
+        startingConversation = nil
+        selection = .newSession(project: project)
+        currentConversationChanged()
+    }
+
+    func open(_ key: SessionKey) {
+        guard selection != .session(key), let summary = summary(of: key) else { return }
+        startingConversation = nil
+        selection = .session(key)
+        updateLibrary { $0[session: key].lastViewedAt = .now }
+        if conversations[key] == nil {
+            let conversation = Conversation(
+                existing: summary,
+                agent: provider(key.provider),
+                directory: summary.directory ?? NSHomeDirectory(),
+                settings: initialSettings(for: summary)
+            )
+            observe(conversation)
+            conversations[key] = conversation
+            Task { await conversation.loadHistory(of: summary) }
+        }
+        currentConversationChanged()
+    }
+
+    private func currentConversationChanged() {
+        for conversation in conversations.values where conversation !== currentConversation { conversation.detach() }
+        if let currentConversation {
+            attach(currentConversation)
+        } else {
+            transcriptController.clear()
+        }
+        disconnectIdleConversations()
+    }
+
+    private func attach(_ conversation: Conversation) {
+        conversation.attach(transcriptController)
+        conversation.subagents.attach(subagentTranscriptController, directory: conversation.directory)
+    }
+
+    private func initialSettings(for summary: SessionSummary) -> TurnSettings {
+        if let known = library[session: summary.key].settings { return known }
+        let model = catalog.model(summary.modelID, of: summary.key.provider)
+        return TurnSettings(
+            modelID: summary.modelID ?? model?.id,
+            effort: summary.effort,
+            permissionMode: newSessionSettings.permissionMode
+        )
+    }
+
+    /// Live sessions cost a process each; keep only the running and the most recent ones.
+    private func disconnectIdleConversations() {
+        let idle = conversations.values
+            .filter { $0.isConnected && !$0.isRunning && $0 !== currentConversation }
+            .sorted { $0.lastActivity > $1.lastActivity }
+        for conversation in idle.dropFirst(3) { Task { await conversation.disconnect() } }
+    }
+
+    // MARK: New sessions
+
+    /// Creates a session with the new-session page's draft and sends it.
+    func startNewSession() {
+        guard !newSessionDraft.isEmpty else { return }
+        let project = newSessionProject
+        let directory: String
+        do {
+            directory = try project ?? paths.makeWorkspace().path
+        } catch {
+            alert = "无法创建工作目录：\(error.localizedDescription)"
+            return
+        }
+        let input = newSessionDraft.input
+        let title = input.text.asSessionTitle()
+        let conversation = Conversation(
+            new: provider(newSessionProvider),
+            directory: directory,
+            settings: newSessionSettings,
+            title: title.isEmpty ? "新会话" : title
+        )
+        newSessionDraft = Draft()
+        updateLibrary {
+            $0.lastSettings = newSessionSettings
+            $0.lastProvider = newSessionProvider
+        }
+        observe(conversation)
+        startingConversation = conversation
+        attach(conversation)
+        conversation.submit(input)
+    }
+
+    private func observe(_ conversation: Conversation) {
+        conversation.onChange = { [weak self, weak conversation] change in
+            guard let self, let conversation else { return }
+            handle(change, of: conversation)
+        }
+    }
+
+    private func handle(_ change: Conversation.Change, of conversation: Conversation) {
+        switch change {
+        case .sessionCreated(let key):
+            conversations[key] = conversation
+            touch(conversation)
+            if startingConversation === conversation {
+                startingConversation = nil
+                selection = .session(key)
+            }
+        case .turnStarted:
+            touch(conversation)
+        case .titleChanged:
+            touch(conversation)
+        case .commandsChanged(let commands):
+            catalog.commands[conversation.provider] = commands
+        case .approvalRequested:
+            Notifications.post(for: conversation, body: "需要你的批准", isVisible: isVisible(conversation))
+        case .turnFinished(let result):
+            touch(conversation)
+            if result.status != .interrupted {
+                Notifications.post(
+                    for: conversation,
+                    body: result.error?.localizedDescription ?? "已完成",
+                    isVisible: isVisible(conversation)
+                )
+            }
+            Task { await refreshSessions(of: [conversation.provider]) }
+        }
+    }
+
+    private func isVisible(_ conversation: Conversation) -> Bool {
+        NSApp.isActive && currentConversation === conversation
+    }
+
+    /// Moves the conversation to the top of the sidebar and remembers its settings.
+    private func touch(_ conversation: Conversation) {
+        guard let key = conversation.key else { return }
+        var summary = summary(of: key) ?? SessionSummary(
+            key: key, title: conversation.title, directory: conversation.directory, createdAt: .now,
+            updatedAt: .now, origin: "agentdesk"
+        )
+        summary.title = conversation.title
+        summary.updatedAt = .now
+        summary.modelID = conversation.settings.modelID ?? summary.modelID
+        summary.isAutomated = false
+        if let index = sessions[key.provider]?.firstIndex(where: { $0.key == key }) {
+            sessions[key.provider]?[index] = summary
+        } else {
+            ownSessions[key] = summary
+        }
+        updateLibrary {
+            $0[session: key].settings = conversation.settings
+            if currentConversation === conversation { $0[session: key].lastViewedAt = .now }
+        }
+    }
+
+    // MARK: Settings of the visible composer
+
+    var activeProvider: ProviderID { currentConversation?.provider ?? newSessionProvider }
+
+    var activeSettings: TurnSettings {
+        get { currentConversation?.settings ?? newSessionSettings }
+        set {
+            if let currentConversation {
+                currentConversation.settings = newValue
+                if let key = currentConversation.key { updateLibrary { $0[session: key].settings = newValue } }
+            } else {
+                newSessionSettings = newValue
+            }
+        }
+    }
+
+    /// The model the next turn will use, or `nil` when the client decides.
+    var activeModel: ModelInfo? {
+        catalog.model(activeSettings.modelID, of: activeProvider)
+    }
+
+    func select(_ model: ModelInfo) {
+        var settings = activeSettings
+        settings.modelID = model.id
+        if let effort = settings.effort, !model.efforts.contains(effort) { settings.effort = model.defaultEffort }
+        if currentConversation == nil { newSessionProvider = model.provider }
+        activeSettings = settings
+    }
+
+    /// Falls back to a usable default when the remembered model does not exist (any more).
+    private func adoptAvailableModel() {
+        guard catalog.model(newSessionSettings.modelID, of: newSessionProvider) == nil else { return }
+        let candidates = [newSessionProvider] + ProviderID.allCases.filter { $0 != newSessionProvider }
+        for provider in candidates {
+            guard let model = catalog.defaultModel(of: provider) else { continue }
+            newSessionProvider = provider
+            newSessionSettings.modelID = model.id
+            if let effort = newSessionSettings.effort, !model.efforts.contains(effort) {
+                newSessionSettings.effort = model.defaultEffort
+            }
+            return
+        }
+    }
+
+    // MARK: Session actions
+
+    func rename(_ key: SessionKey, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        updateLibrary { $0[session: key].title = trimmed.isEmpty ? nil : trimmed }
+    }
+
+    func togglePin(_ key: SessionKey) {
+        updateLibrary { $0[session: key].isPinned.toggle() }
+    }
+
+    /// Hides the session in AgentDesk. The client's own history is not touched.
+    func archive(_ key: SessionKey) {
+        updateLibrary { $0[session: key].isArchived = true }
+        if selectedKey == key { showNewSession() }
+        if let conversation = conversations.removeValue(forKey: key) {
+            conversation.interrupt()
+            Task { await conversation.disconnect() }
+        }
+    }
+
+    func unarchiveAll() {
+        updateLibrary { state in
+            for key in state.sessions.keys { state.sessions[key]?.isArchived = false }
+        }
+    }
+
+    var archivedCount: Int { library.sessions.values.count(where: \.isArchived) }
+
+    /// Title shown for a session: the user's own wins over the client's.
+    func title(of conversation: Conversation) -> String {
+        conversation.key.flatMap { library[session: $0].title } ?? conversation.title
+    }
+
+    // MARK: Projects
+
+    func addProject(at url: URL) {
+        let path = resolver.projectPath(for: url.path) ?? url.path
+        updateLibrary {
+            $0[project: path].isAdded = true
+            $0[project: path].isHidden = false
+            $0[project: path].isCollapsed = false
+        }
+        showNewSession(project: path)
+    }
+
+    func hideProject(_ path: String) {
+        updateLibrary {
+            $0[project: path].isAdded = false
+            $0[project: path].isHidden = true
+        }
+        if newSessionProject == path { showNewSession() }
+    }
+
+    func toggleProject(_ path: String) {
+        updateLibrary { $0[project: path].isCollapsed.toggle() }
+    }
+
+    // MARK: Preferences
+
+    var showsAutomatedSessions: Bool {
+        get { library.showsAutomatedSessions }
+        set { updateLibrary { $0.showsAutomatedSessions = newValue } }
+    }
+
+    func executablePath(of id: ProviderID) -> String { library.executablePaths[id.rawValue] ?? "" }
+
+    /// Applies a new executable path and restarts the affected providers. Running turns are kept
+    /// on the old provider until they finish.
+    func setExecutablePath(_ path: String, of id: ProviderID) async {
+        guard path != executablePath(of: id) else { return }
+        updateLibrary { $0.executablePaths[id.rawValue] = path.isEmpty ? nil : path }
+        let old = providers
+        providers = makeProviders(library) + [apiProvider]
+        conversations = conversations.filter { $0.value.isRunning || $0.value === currentConversation }
+        for provider in old where provider.id != .api && !conversations.values.contains(where: { $0.provider == provider.id }) {
+            await provider.shutdown()
+        }
+        await catalog.load(provider(id), refresh: true)
+        await refreshSessions(of: [id])
+    }
+
+    // MARK: Quitting
+
+    var runningCount: Int {
+        conversations.values.count(where: \.isRunning) + (startingConversation?.isRunning == true ? 1 : 0)
+    }
+
+    func shutdown() async {
+        await store.save(library)
+        await store.flush()
+        await withTaskGroup { group in
+            for provider in providers { group.addTask { await provider.shutdown() } }
+        }
+    }
+}

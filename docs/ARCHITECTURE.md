@@ -20,7 +20,13 @@ live connection: `send` starts a turn, `events` reports everything that happens.
 - Exactly one `.turnFinished` follows every successful `send`, including interruption and crashes.
 - Sessions never echo the user's own message; the app inserts it when sending.
 - `.item` inserts or replaces by ID, `.textDelta` appends. `TranscriptBuffer` implements this.
+- Clients may start turns on their own (Claude Code does when a background agent finishes). Those
+  begin with `.turnStarted` and end with their own `.turnFinished`.
 - Item IDs are the client's own wherever possible, so history and live items line up.
+- A tool call lists the sub-agents it started in `ToolCall.subagents`. What they do arrives as
+  `.subagent(id:event:)` while the session is live, and from `subagentHistory(_:of:)` afterwards.
+  Clicking one in the transcript opens it in the side panel. Their sessions never show up in the
+  sidebar, and their approvals are ordinary ones with `subagentID` set.
 - `TranscriptItem` has a hand-written flat JSON encoding because the web renderer and the API
   session store depend on it.
 
