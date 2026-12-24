@@ -14,6 +14,15 @@ public struct LibraryState: Codable, Sendable, Hashable {
         public var lastViewedAt: Date?
 
         public init() {}
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            title = values.lenient(String.self, .title)
+            isPinned = values.lenient(Bool.self, .isPinned) ?? false
+            isArchived = values.lenient(Bool.self, .isArchived) ?? false
+            settings = values.lenient(TurnSettings.self, .settings)
+            lastViewedAt = values.lenient(Date.self, .lastViewedAt)
+        }
     }
 
     public struct ProjectOverlay: Codable, Sendable, Hashable {
@@ -23,6 +32,13 @@ public struct LibraryState: Codable, Sendable, Hashable {
         public var isCollapsed = false
 
         public init() {}
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            isAdded = values.lenient(Bool.self, .isAdded) ?? false
+            isHidden = values.lenient(Bool.self, .isHidden) ?? false
+            isCollapsed = values.lenient(Bool.self, .isCollapsed) ?? false
+        }
     }
 
     /// Keyed by `SessionKey.description`.
@@ -38,6 +54,32 @@ public struct LibraryState: Codable, Sendable, Hashable {
 
     public init() {}
 
+    /// Values this version cannot read cost only the entry or field holding them. A table of the
+    /// wrong shape throws instead, so that the store keeps the file rather than saving over it.
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sessions = try values.entries(SessionOverlay.self, .sessions).filter { $0.value != SessionOverlay() }
+        projects = try values.entries(ProjectOverlay.self, .projects).filter { $0.value != ProjectOverlay() }
+        lastSettings = values.lenient(TurnSettings.self, .lastSettings)
+        lastProvider = values.lenient(ProviderID.self, .lastProvider)
+        executablePaths = try values.entries(String.self, .executablePaths)
+        showsAutomatedSessions = values.lenient(Bool.self, .showsAutomatedSessions) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(sessions.filter { $0.value != SessionOverlay() }, forKey: .sessions)
+        try values.encode(projects.filter { $0.value != ProjectOverlay() }, forKey: .projects)
+        try values.encodeIfPresent(lastSettings, forKey: .lastSettings)
+        try values.encodeIfPresent(lastProvider, forKey: .lastProvider)
+        try values.encode(executablePaths, forKey: .executablePaths)
+        try values.encode(showsAutomatedSessions, forKey: .showsAutomatedSessions)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessions, projects, lastSettings, lastProvider, executablePaths, showsAutomatedSessions
+    }
+
     public subscript(session key: SessionKey) -> SessionOverlay {
         get { sessions[key.description] ?? SessionOverlay() }
         set { sessions[key.description] = newValue == SessionOverlay() ? nil : newValue }
@@ -49,16 +91,21 @@ public struct LibraryState: Codable, Sendable, Hashable {
     }
 }
 
-/// Loads and saves `LibraryState` as JSON.
-public actor LibraryStore {
-    public init(file: URL) {}
+/// Decodes to `nil` instead of failing, so that one bad table entry does not fail the table.
+private struct Lenient<Value: Decodable>: Decodable {
+    let value: Value?
 
-    /// Returns defaults when the file is missing. A damaged file is moved aside, never overwritten.
-    public func load() async -> LibraryState { LibraryState() }
+    init(from decoder: any Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+}
 
-    /// Coalesces bursts of changes into one atomic write.
-    public func save(_ state: LibraryState) async {}
+private extension KeyedDecodingContainer {
+    func lenient<Value: Decodable>(_ type: Value.Type, _ key: Key) -> Value? {
+        try? decodeIfPresent(type, forKey: key)
+    }
 
-    /// Writes pending changes immediately. Called when the app quits.
-    public func flush() async {}
+    func entries<Value: Decodable>(_ type: Value.Type, _ key: Key) throws -> [String: Value] {
+        try decodeIfPresent([String: Lenient<Value>].self, forKey: key)?.compactMapValues(\.value) ?? [:]
+    }
 }
