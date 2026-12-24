@@ -7,6 +7,11 @@ enum Theme {
     /// Must match the transcript's assumptions about its backdrop.
     static let background = dynamic(light: 0xFFFFFF, dark: 0x1C1C1E)
     static let composer = dynamic(light: 0xFFFFFF, dark: 0x262628)
+    /// The system's small rows use 11 pt text, its medium ones waste vertical space.
+    static let sidebarFont = Font.system(size: 13.5)
+    static let sidebarCaption = Font.system(size: 12)
+    static let sidebarHeader = Font.system(size: 12, weight: .semibold)
+
     static let hairline = Color.primary.opacity(0.1)
     static let subtleFill = Color.primary.opacity(0.06)
 

@@ -21,8 +21,10 @@ struct SidebarView: View {
                 SearchField(isFocused: $isSearching)
             }
             if !app.sidebar.pinned.isEmpty {
-                Section("置顶") {
+                Section {
                     ForEach(app.sidebar.pinned) { row(for: $0) }
+                } header: {
+                    Text("置顶").font(Theme.sidebarHeader)
                 }
             }
             Section {
@@ -35,7 +37,7 @@ struct SidebarView: View {
                 if app.sidebar.projects.isEmpty { placeholder("还没有项目") }
             } header: {
                 HStack {
-                    Text("项目")
+                    Text("项目").font(Theme.sidebarHeader)
                     Spacer()
                     Button("添加项目", systemImage: "folder.badge.plus") { ProjectPanel.present(app) }
                         .labelStyle(.iconOnly)
@@ -43,14 +45,17 @@ struct SidebarView: View {
                         .help("添加项目目录…（⇧⌘O）")
                 }
             }
-            Section("会话") {
+            Section {
                 rows(app.sidebar.unfiled, section: Self.unfiledSection, limit: Self.initialUnfiledRows, indent: 0)
                 if app.sidebar.unfiled.isEmpty { placeholder("还没有无目录的会话") }
+            } header: {
+                Text("会话").font(Theme.sidebarHeader)
             }
         }
         .listStyle(.sidebar)
+        .font(Theme.sidebarFont)
         .environment(\.sidebarRowSize, .small)
-        .environment(\.defaultMinListRowHeight, 28)
+        .environment(\.defaultMinListRowHeight, 31)
         .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter() }
         .focusedSceneValue(\.focusSearch) { isSearching = true }
         .alert("重命名会话", isPresented: isRenaming, presenting: renaming) { row in
@@ -77,7 +82,7 @@ struct SidebarView: View {
         if all.count > count {
             Button("显示更多（\(all.count - count)）") { visibleCounts[section] = count + 20 }
                 .buttonStyle(.plain)
-                .font(.callout)
+                .font(Theme.sidebarCaption)
                 .foregroundStyle(.secondary)
                 .padding(.leading, indent + 22)
         }
@@ -105,7 +110,7 @@ struct SidebarView: View {
     }
 
     private func placeholder(_ text: String) -> some View {
-        Text(text).font(.callout).foregroundStyle(.tertiary)
+        Text(text).font(Theme.sidebarCaption).foregroundStyle(.tertiary)
     }
 }
 
@@ -209,7 +214,7 @@ private struct SessionRow: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            FamilyIcon(family: row.id.provider.family, size: 12)
+            FamilyIcon(family: row.id.provider.family, size: 14)
                 .help(row.id.provider.displayName)
             Text(row.title)
                 .lineLimit(1)
@@ -225,7 +230,7 @@ private struct SessionRow: View {
     private var trailing: some View {
         let conversation = app.conversations[row.id]
         if conversation?.approvals.isEmpty == false {
-            Text("待批准").font(.caption).foregroundStyle(.orange)
+            Text("待批准").font(Theme.sidebarCaption).foregroundStyle(.orange)
         } else if conversation?.isRunning == true {
             ProgressView().controlSize(.mini)
         } else if isHovering {
@@ -238,7 +243,7 @@ private struct SessionRow: View {
             Circle().fill(.tint).frame(width: 7, height: 7)
         } else {
             Text(row.session.updatedAt.compactAge())
-                .font(.caption)
+                .font(Theme.sidebarCaption)
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
         }
@@ -250,7 +255,7 @@ private struct SidebarFooter: View {
 
     var body: some View {
         HStack {
-            SettingsLink { Label("设置", systemImage: "gearshape") }
+            SettingsLink { Label("设置", systemImage: "gearshape").font(Theme.sidebarFont) }
                 .buttonStyle(.quiet)
             Spacer()
             if app.isRefreshing {

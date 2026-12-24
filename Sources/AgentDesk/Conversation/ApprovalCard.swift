@@ -12,7 +12,12 @@ struct ApprovalCard: View {
             case .questions(let questions):
                 QuestionForm(questions: questions) { conversation.respond(to: request, with: $0) }
             default:
-                ApprovalPrompt(request: request, remaining: conversation.approvals.count - 1) {
+                ApprovalPrompt(
+                    request: request,
+                    directory: conversation.directory,
+                    askingAgent: request.subagentID.flatMap { conversation.subagents.agent($0)?.title },
+                    remaining: conversation.approvals.count - 1
+                ) {
                     conversation.respond(to: request, with: $0)
                 }
             }
@@ -26,6 +31,9 @@ struct ApprovalCard: View {
 
 private struct ApprovalPrompt: View {
     let request: ApprovalRequest
+    let directory: String
+    /// Title of the sub-agent that asks; `nil` for the main agent.
+    let askingAgent: String?
     let remaining: Int
     let onDecision: (ApprovalDecision) -> Void
     @State private var isGivingFeedback = false
@@ -38,6 +46,10 @@ private struct ApprovalPrompt: View {
             Text(title).fontWeight(.medium)
             Spacer()
             if remaining > 0 { Text("还有 \(remaining) 项").font(.callout).foregroundStyle(.secondary) }
+        }
+        if let askingAgent {
+            Label("来自子 Agent：\(askingAgent)", systemImage: "person.2")
+                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
         }
         if let reason = request.reason, !reason.isEmpty {
             Text(reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
@@ -94,7 +106,7 @@ private struct ApprovalPrompt: View {
         case .fileChanges(let changes):
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(changes, id: \.path) { DiffPreview(change: $0) }
+                    ForEach(changes, id: \.path) { DiffPreview(change: $0, directory: directory) }
                 }
             }
             .frame(maxHeight: 280)
@@ -157,12 +169,19 @@ private struct CodeBox: View {
 
 private struct DiffPreview: View {
     let change: FileChange
+    let directory: String
+    @State private var width: CGFloat = 0
     private static let lineLimit = 300
+
+    private var displayPath: String {
+        let prefix = directory.hasSuffix("/") ? directory : directory + "/"
+        return change.path.hasPrefix(prefix) ? String(change.path.dropFirst(prefix.count)) : change.path.abbreviatingHome
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(change.path.abbreviatingHome).lineLimit(1).truncationMode(.middle)
+                Text(displayPath).lineLimit(1).truncationMode(.middle).help(change.path)
                 Spacer()
                 Text("+\(change.additions)").foregroundStyle(.green)
                 Text("−\(change.deletions)").foregroundStyle(.red)
@@ -188,7 +207,10 @@ private struct DiffPreview: View {
                 .font(.system(size: 12, design: .monospaced))
                 .textSelection(.enabled)
                 .padding(.vertical, 4)
+                // Short lines keep their colour up to the edge.
+                .frame(minWidth: width, alignment: .leading)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
         .background(Theme.subtleFill, in: .rect(cornerRadius: 9))
         .clipShape(.rect(cornerRadius: 9))
