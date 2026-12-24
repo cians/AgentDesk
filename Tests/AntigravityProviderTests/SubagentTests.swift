@@ -43,11 +43,11 @@ private extension GeminiDirectory {
     }
 }
 
-private func invoke(_ callID: String, role: String, status: String = "completed") -> JSON {
+private func invoke(_ callID: String, role: String, type: String = "self", status: String = "completed") -> JSON {
     [
         "sessionUpdate": "tool_call", "toolCallId": callID, "name": "invoke_subagent", "kind": "other",
         "status": status, "title": "Run invoke_subagent",
-        "rawInput": ["Role": role, "Prompt": "Count the files\nthen report", "TypeName": "self"] as JSON,
+        "rawInput": ["Role": role, "Prompt": "Count the files\nthen report", "TypeName": type] as JSON,
     ]
 }
 
@@ -115,14 +115,14 @@ private func session(_ id: String = parent) -> SessionSummary {
         try gemini.createSummaries(store: .cli)
         try gemini.addSubagent(child, role: "One", created: 1, running: false)
         try gemini.addSubagent(secondChild, role: "Two", created: 2, running: true)
-        let fake = agy(calls: [invoke("c1", role: "One"), invoke("c2", role: "Two"), invoke("c3", role: "Three")])
+        let fake = agy(calls: [invoke("c1", role: "One"), invoke("c2", role: "Two", type: "research"), invoke("c3", role: "")])
 
         let history = try await fake.provider(gemini).history(of: session())
 
         let listed = agents(history.items)
         #expect(listed.map(\.id) == ["\(parent)/c1", "\(parent)/c2", "\(parent)/c3"])
-        #expect(listed.map(\.title) == ["Count the files", "Count the files", "Count the files"])
-        #expect(listed.map(\.role) == ["One", "Two", "Three"])
+        #expect(listed.map(\.title) == ["One", "Two", "Count the files"])
+        #expect(listed.map(\.role) == [nil, "research", nil])
         // The third is not in the index, and history is over.
         #expect(listed.map(\.status) == [.completed, .running, .completed])
     }

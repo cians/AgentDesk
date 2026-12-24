@@ -82,13 +82,17 @@ struct UpdateMapper {
         guard call.fields["name"].string == "invoke_subagent", let id = call.fields["toolCallId"].string
         else { return nil }
         let input = Self.input(call.fields)
-        let role = input["Role"].string
-        let title = input["Prompt"].string?.asSessionTitle(limit: 120) ?? ""
+        // `Role` names the individual agent. Prompts of agents started together often begin alike.
+        let title = [input["Role"].string, input["Prompt"].string].lazy
+            .map { $0?.asSessionTitle(limit: 120) ?? "" }
+            .first { !$0.isEmpty }
+        let type = input["TypeName"].string ?? ""
         let didNotStart = toolStatus == .failed || toolStatus == .declined || toolStatus == .cancelled
         return Subagent(
             id: SubagentID.make(conversation: conversationID, toolCallID: id),
-            title: title.isEmpty ? role ?? "子 Agent" : title,
-            role: role,
+            title: title ?? "子 Agent",
+            // "self" is a copy of the calling agent.
+            role: type.isEmpty || type == "self" ? nil : type,
             modelID: input["Model"].string.flatMap { $0.isEmpty ? nil : $0 },
             status: didNotStart ? toolStatus : agentStatuses[id] ?? (isLive ? .running : .completed)
         )
