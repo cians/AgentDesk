@@ -53,11 +53,9 @@ public actor LibraryStore {
         // The timer is not restarted, so continuous changes cannot postpone the write forever.
         guard scheduledWrite == nil else { return }
         scheduledWrite = Task { [delay] in
-            do {
-                try await Task.sleep(for: delay)
-            } catch {
-                return
-            }
+            try? await Task.sleep(for: delay)
+            // `flush` may have done the work while this was waiting for its turn.
+            guard !Task.isCancelled else { return }
             writePending()
         }
     }

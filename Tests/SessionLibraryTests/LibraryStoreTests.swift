@@ -31,12 +31,14 @@ private func decode(_ json: String) throws -> LibraryState {
 private final class Disk: Sendable {
     private struct State {
         var writes: [Data] = []
+        var attempts = 0
         var fails = false
     }
 
     private let state = Mutex(State())
 
     var writes: [Data] { state.withLock { $0.writes } }
+    var attempts: Int { state.withLock { $0.attempts } }
     var fails: Bool {
         get { state.withLock { $0.fails } }
         set { state.withLock { $0.fails = newValue } }
@@ -44,10 +46,12 @@ private final class Disk: Sendable {
 
     func write(_ data: Data, to url: URL) throws {
         try state.withLock {
+            $0.attempts += 1
             if $0.fails { throw CocoaError(.fileWriteOutOfSpace) }
-            $0.writes.append(data)
         }
         try data.write(to: url, options: .atomic)
+        // Last, because tests read the file as soon as they see this.
+        state.withLock { $0.writes.append(data) }
     }
 
     func store(_ file: URL, delay: Duration) -> LibraryStore {
@@ -189,6 +193,24 @@ private func waitUntil(_ condition: () -> Bool) async throws {
         await store.flush()
         #expect(disk.writes.count == 1)
         #expect(await LibraryStore(file: file).load() == sampleState(title: "second"))
+    }
+
+    /// The timer may fire while `flush` is at work and then wait for its turn.
+    @Test func flushingAlsoCancelsATimerThatHasJustFired() async throws {
+        let directory = try TemporaryDirectory()
+        let file = directory.url.appending(path: "library.json")
+        for index in 1...400 {
+            let disk = Disk()
+            disk.fails = true
+            let store = disk.store(file, delay: .microseconds(100))
+            await store.save(sampleState(title: "failed"))
+            let start = ContinuousClock.now
+            while ContinuousClock.now - start < .microseconds(index / 2) {}
+            await store.flush()
+            let attempts = disk.attempts
+            try await Task.sleep(for: .microseconds(300))
+            #expect(disk.attempts == attempts)
+        }
     }
 
     @Test func failedWritesAreRetriedWithTheNextSave() async throws {
