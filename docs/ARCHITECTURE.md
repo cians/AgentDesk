@@ -30,6 +30,20 @@ live connection: `send` starts a turn, `events` reports everything that happens.
 - `TranscriptItem` has a hand-written flat JSON encoding because the web renderer and the API
   session store depend on it.
 
+## A conversation's life (`AgentDesk/Model`)
+
+`AppModel` keeps every conversation opened during this launch; `Conversation` owns the transcript,
+the queue and the live session. `Tests/AgentDeskTests` pins the rules down:
+
+- A session connects with the first message and may be left while it does. Until it exists the
+  conversation is *pending*; if it never comes into being, the text returns to the new-session page.
+- Messages wait in the queue while a turn runs or the history loads. Text that will not be sent
+  after all (stop, failure) goes back to the composer. Nothing the user wrote is ever dropped.
+- *Busy* means a running turn, an open approval or a working background agent. Only idle sessions
+  are disconnected (all but the three most recent), reloaded after changes made elsewhere, or moved
+  to a new provider instance when the user changes the executable path.
+- Events count only while their session is the conversation's current one.
+
 ## Where data lives
 
 | Data | Owner |

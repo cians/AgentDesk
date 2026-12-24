@@ -82,11 +82,14 @@ Started by the `Agent` tool (`Task` in old sessions): `input.description`, `.pro
 - **Background agents outlive the turn.** The tool result arrives at once ("Async agent
   launched…"), `result` ends the turn, and sub-agent messages keep arriving. When the agent is done,
   the CLI starts a turn of its own: `system`/`init` … `result` without any input from us.
+- The prompt of a background agent is only in `task_started` (`prompt`); no `user` message repeats it.
 - Permission prompts of a sub-agent are ordinary `can_use_tool` requests with an `agent_id`.
 - History: `<project>/<session-id>/subagents/agent-<agent-id>.jsonl`, same record format, every
   record has `isSidechain: true`. `agent-<agent-id>.meta.json` holds `toolUseId`, `agentType`,
   `description`, `model`, `finished`. In the parent, `toolUseResult.agentId` names the agent, and a
-  user record starting with `<task-notification>` reports the end of a background agent.
+  user record starting with `<task-notification>` reports the end of a background agent. When the
+  agent finishes during a turn, that text is in an `attachment` record of type `queued_command`
+  instead.
 
 ### History
 
@@ -102,6 +105,8 @@ MB. Sub-directories hold sub-agent transcripts and other files; they are not ses
 - Skip `isSidechain`, `isMeta` and `isCompactSummary` records. User records whose text starts with a
   tag such as `<task-notification>`, `<system-reminder>` or `<local-command-stdout>` are not typed
   by the user.
+- The output of a slash command is stored under the outer `uuid` of the live message, not under its
+  `message.id`.
 - Rewinding leaves abandoned branches in the file: when several typed prompts share a `parentUuid`,
   only the last one and its descendants are current.
 
@@ -186,6 +191,19 @@ conversations of their own, linked by `parent_conversation_id` in the index desc
 call does not name the conversation; match `Role` against field 17.8.2 of the protobuf in
 `raw_summary`, and the order of calls against the creation time in field 17.2. `session/load` works on
 sub-conversations (their replay lacks the prompt).
+
+- `agy` keeps a prompt open until its background agents have reported back; what the model says about
+  the report belongs to the same turn. Its changelog also mentions turns without a prompt. We have
+  not seen one; if it comes, nothing announces its end, so the session asks the index.
+- A sub-agent's call that needs permission arrives in the parent's session with the ID
+  `<sub-conversation>:<call>`. Nothing else about a sub-agent is announced: read `status` and
+  `not_fully_idle` in the index, and `session/load` the sub-conversation for its transcript.
+- `session/close` on a sub-conversation that is still working stops the agent.
+- The index does not record that an agent was interrupted, so history shows it as completed.
+
+Further quirks: calls to MCP servers have the kind `execute`. The to-do list is a tool call,
+`update_steps`. `ask_question` puts its question into the chat and reports itself as failed. After
+`session/resume` there is no `usage_update` before the next request; `session/load` sends one.
 
 `session/list` takes minutes with thousands of conversations. Read
 `~/.gemini/<store>/conversation_summaries.db` (SQLite, WAL) read-only instead: table
