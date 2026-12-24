@@ -1,0 +1,263 @@
+import AgentCore
+import Foundation
+import Testing
+@testable import SessionLibrary
+
+private let app = "\(testHome)/code/app"
+private let web = "\(testHome)/code/web"
+
+private func session(
+    _ id: String, _ directory: String? = app, at time: TimeInterval = 100, title: String? = nil,
+    provider: ProviderID = .claude, automated: Bool = false
+) -> SessionSummary {
+    SessionSummary(
+        key: SessionKey(provider, id), title: title ?? id, directory: directory,
+        updatedAt: Date(timeIntervalSince1970: time), isAutomated: automated)
+}
+
+private func build(
+    _ sessions: [SessionSummary], _ state: LibraryState = LibraryState(), query: String = "",
+    selected: SessionKey? = nil
+) -> SidebarContent {
+    SidebarContent.build(
+        sessions: sessions, state: state, resolver: makeResolver(), query: query, selected: selected)
+}
+
+private func state(
+    sessions: [String: (inout LibraryState.SessionOverlay) -> Void] = [:],
+    projects: [String: (inout LibraryState.ProjectOverlay) -> Void] = [:]
+) -> LibraryState {
+    var state = LibraryState()
+    for (id, change) in sessions {
+        change(&state[session: SessionKey(.claude, id)])
+    }
+    for (path, change) in projects {
+        change(&state[project: path])
+    }
+    return state
+}
+
+private func ids(_ rows: [SidebarContent.Row]) -> [String] { rows.map(\.session.key.id) }
+
+@Suite struct SidebarContentTests {
+    @Test func groupsByProjectAndKeepsTheRestUnfiled() {
+        let content = build([
+            session("a", app, at: 1), session("b", "\(app)/", at: 3),
+            session("c", nil, at: 1), session("d", "/tmp/x", at: 2),
+        ])
+        #expect(content.projects.map(\.path) == [app])
+        #expect(ids(content.projects[0].rows) == ["b", "a"])
+        #expect(content.projects[0].rows.allSatisfy { $0.projectPath == app })
+        #expect(ids(content.unfiled) == ["d", "c"])
+        #expect(content.unfiled.allSatisfy { $0.projectPath == nil })
+        #expect(content.pinned.isEmpty)
+    }
+
+    @Test func duplicateKeysKeepTheNewerSession() {
+        let content = build([
+            session("a", at: 1, title: "old"), session("a", at: 5, title: "new"),
+            session("a", at: 3, title: "middle"), session("a", at: 1, provider: .codex),
+        ])
+        let rows = content.projects[0].rows
+        #expect(rows.map(\.title) == ["new", "a"])
+    }
+
+    @Test func archivedSessionsAreDropped() {
+        let content = build(
+            [session("a"), session("b")], state(sessions: ["a": { $0.isArchived = true; $0.isPinned = true }]),
+            selected: SessionKey(.claude, "a"))
+        #expect(content.pinned.isEmpty)
+        #expect(ids(content.projects[0].rows) == ["b"])
+    }
+
+    @Test func automatedSessionsAreHiddenUnlessWanted() {
+        let sessions = [session("auto", automated: true), session("manual")]
+        func shown(_ state: LibraryState, selected: SessionKey? = nil) -> [String] {
+            let content = build(sessions, state, selected: selected)
+            return (ids(content.pinned) + content.projects.flatMap { ids($0.rows) }).sorted()
+        }
+
+        #expect(shown(LibraryState()) == ["manual"])
+        var showing = LibraryState()
+        showing.showsAutomatedSessions = true
+        #expect(shown(showing) == ["auto", "manual"])
+        #expect(shown(state(sessions: ["auto": { $0.isPinned = true }])) == ["auto", "manual"])
+        #expect(shown(LibraryState(), selected: SessionKey(.claude, "auto")) == ["auto", "manual"])
+    }
+
+    @Test func userTitlesWin() {
+        let content = build([session("a", title: "client")], state(sessions: ["a": { $0.title = "mine" }]))
+        #expect(content.projects[0].rows[0].title == "mine")
+    }
+
+    @Test(arguments: [
+        (viewed: nil, selected: false, unread: false),
+        (viewed: 50, selected: false, unread: true),
+        (viewed: 100, selected: false, unread: false),
+        (viewed: 150, selected: false, unread: false),
+        (viewed: 50, selected: true, unread: false),
+    ] as [(viewed: TimeInterval?, selected: Bool, unread: Bool)])
+    func unreadMeansNewerThanTheLastView(example: (viewed: TimeInterval?, selected: Bool, unread: Bool)) {
+        let content = build(
+            [session("a", at: 100)],
+            state(sessions: ["a": {
+                $0.lastViewedAt = example.viewed.map(Date.init(timeIntervalSince1970:))
+                $0.isArchived = false
+            }]),
+            selected: example.selected ? SessionKey(.claude, "a") : nil)
+        #expect(content.projects[0].rows[0].isUnread == example.unread)
+    }
+
+    @Test func pinnedRowsAppearOnlyOnTop() {
+        let content = build(
+            [session("old", app, at: 1), session("new", nil, at: 2), session("other", web, at: 3)],
+            state(sessions: ["old": { $0.isPinned = true }, "new": { $0.isPinned = true }]))
+        #expect(ids(content.pinned) == ["new", "old"])
+        #expect(content.pinned.map(\.projectPath) == [nil, app])
+        #expect(content.pinned.allSatisfy { $0.isPinned })
+        #expect(content.projects.map(\.path) == [web])
+        #expect(content.unfiled.isEmpty)
+    }
+
+    @Test func addedProjectsAppearWithoutSessionsAndSortLastByName() {
+        let content = build(
+            [session("a", app, at: 1), session("p", "/code/pinned-only")],
+            state(
+                sessions: ["p": { $0.isPinned = true }],
+                projects: [
+                    "/code/item10": { $0.isAdded = true },
+                    "/code/item9": { $0.isAdded = true },
+                    "/code/Alpha": { $0.isAdded = true },
+                    "/code/collapsed-only": { $0.isCollapsed = true },
+                ]))
+        #expect(content.projects.map(\.name) == ["app", "Alpha", "item9", "item10"])
+        #expect(content.projects.dropFirst().allSatisfy { $0.rows.isEmpty })
+    }
+
+    @Test func hiddenProjectsDisappearWithTheirSessions() {
+        let content = build(
+            [session("a", app), session("b", app, at: 500), session("c", web)],
+            state(
+                sessions: ["a": { $0.isPinned = true }],
+                projects: [app: { $0.isHidden = true; $0.isAdded = false }]),
+            selected: SessionKey(.claude, "b"))
+        #expect(content.pinned.isEmpty)
+        #expect(content.projects.map(\.path) == [web])
+        #expect(content.unfiled.isEmpty)
+    }
+
+    @Test func storedSpellingOfAProjectWins() {
+        let stored = "\(testHome)/Code/App"
+        let content = build([session("a", app)], state(projects: [stored: { $0.isCollapsed = true }]))
+        #expect(content.projects.map(\.path) == [stored])
+        #expect(content.projects[0].isCollapsed)
+        #expect(content.projects[0].rows[0].projectPath == stored)
+    }
+
+    @Test func addingAProjectAgainOverridesAHiddenSpelling() {
+        let content = build(
+            [session("a", app)],
+            state(projects: [
+                app: { $0.isHidden = true },
+                "\(testHome)/Code/App": { $0.isAdded = true },
+            ]))
+        #expect(content.projects.map(\.path) == ["\(testHome)/Code/App"])
+        #expect(ids(content.projects[0].rows) == ["a"])
+    }
+
+    @Test(arguments: [
+        (["/x/a/web", "/x/b/web", "/x/api"], ["a/web", "api", "b/web"]),
+        (["/x/a/web", "/y/a/web"], ["x/a/web", "y/a/web"]),
+        (["/a/web", "/x/a/web"], ["a/web", "x/a/web"]),
+        (["/x/Web", "/y/web"], ["x/Web", "y/web"]),
+    ])
+    func equalNamesGainParents(paths: [String], names: [String]) {
+        let content = build(paths.enumerated().map { session("\($0.offset)", $0.element) })
+        #expect(content.projects.map(\.name).sorted() == names)
+    }
+
+    @Test func projectsAndRowsSortByActivity() {
+        let content = build([
+            session("z", web, at: 5), session("b", web, at: 9),
+            session("y", app, at: 7), session("x", app, at: 7),
+        ])
+        #expect(content.projects.map(\.path) == [web, app])
+        #expect(ids(content.projects[0].rows) == ["b", "z"])
+        #expect(ids(content.projects[1].rows) == ["x", "y"])
+    }
+
+    @Test(arguments: [
+        ("", ["cafe", "login", "wide"]),
+        ("  \n ", ["cafe", "login", "wide"]),
+        ("LOGIN", ["login"]),
+        ("cafe", ["cafe"]),
+        ("abc123", ["wide"]),
+        ("app", ["login", "wide"]),
+        ("app login", ["login"]),
+        ("login fix", ["login"]),
+        ("fix web", []),
+        ("修复", ["login"]),
+    ])
+    func queryMatchesEveryTermAgainstTitleOrProject(query: String, expected: [String]) {
+        let content = build(
+            [
+                session("login", app, title: "Fix login 修复"),
+                session("wide", app, title: "ＡＢＣ１２３"),
+                session("cafe", nil, title: "Café menu"),
+            ], query: query)
+        let found = content.projects.flatMap { ids($0.rows) } + ids(content.unfiled)
+        #expect(found.sorted() == expected)
+    }
+
+    @Test func filteringExpandsProjectsAndDropsThoseWithoutMatches() {
+        let library = state(
+            sessions: ["pinned": { $0.isPinned = true }],
+            projects: [
+                app: { $0.isCollapsed = true },
+                "/code/empty-app": { $0.isAdded = true },
+            ])
+        let sessions = [session("a", app), session("b", web), session("pinned", app)]
+
+        #expect(build(sessions, library).projects.first { $0.path == app }?.isCollapsed == true)
+        let filtered = build(sessions, library, query: "app")
+        #expect(filtered.projects.map(\.path) == [app])
+        #expect(filtered.projects[0].isCollapsed == false)
+        #expect(ids(filtered.pinned) == ["pinned"])
+        #expect(build(sessions, library, query: "nothing") == SidebarContent())
+    }
+
+    @Test func queryMatchesDisambiguatedNames() {
+        let content = build([session("1", "/x/a/web"), session("2", "/x/b/web")], query: "b/web")
+        #expect(content.projects.map(\.name) == ["b/web"])
+    }
+
+    @Test func twoThousandSessionsBuildQuickly() {
+        let sessions = (0..<2000).map {
+            session(
+                "session-\($0)", $0 % 10 == 0 ? nil : "\(testHome)/code/project\($0 % 60)/sub",
+                at: TimeInterval($0 * 7919 % 2000), title: "Conversation number \($0)")
+        }
+        var library = LibraryState()
+        for index in stride(from: 0, to: 2000, by: 4) {
+            library[session: SessionKey(.claude, "session-\(index)")].lastViewedAt = .distantPast
+        }
+        let resolver = makeResolver()
+        _ = SidebarContent.build(sessions: sessions, state: library, resolver: resolver)
+
+        let clock = ContinuousClock()
+        // The best of several runs, so that other tests running in parallel do not fail this one.
+        let best = (0..<10).map { _ in
+            clock.measure { _ = SidebarContent.build(sessions: sessions, state: library, resolver: resolver) }
+        }.min()!
+        print("SidebarContent.build, 2 000 sessions: \(best)")
+        #expect(best < .milliseconds(isDebugBuild ? 40 : 10))
+    }
+}
+
+private var isDebugBuild: Bool {
+    #if DEBUG
+        true
+    #else
+        false
+    #endif
+}
