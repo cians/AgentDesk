@@ -16,6 +16,8 @@ enum ClaudeLaunch {
     static func sessionArguments(id: String, isResuming: Bool, settings: TurnSettings) -> [String] {
         var arguments = streaming + [
             "--include-partial-messages",
+            // Without it the text and thinking of sub-agents are missing.
+            "--forward-subagent-text",
             // Tells when a message was taken up, see `ClaudeSession.handleResult`.
             "--replay-user-messages",
             "--permission-prompt-tool", "stdio",

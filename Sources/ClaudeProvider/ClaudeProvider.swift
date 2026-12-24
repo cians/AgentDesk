@@ -74,7 +74,19 @@ public final class ClaudeProvider: AgentProvider {
             throw AgentError.requestFailed("找不到这个会话的记录。")
         }
         let data = try Data(contentsOf: file, options: .alwaysMapped)
-        return HistoryParser.parse(data, windows: windows)
+        return HistoryParser.parse(data, windows: windows, subagents: store.subagents(of: session.key.id))
+    }
+
+    public func subagentHistory(_ id: Subagent.ID, of session: SessionSummary) async throws -> SessionHistory {
+        let subagents = store.subagents(of: session.key.id)
+        // An agent that has not been recorded yet simply has no items.
+        guard let agent = subagents[id] ?? store.unlistedSubagent(id, of: session.key.id),
+              FileManager.default.fileExists(atPath: agent.transcript.path)
+        else { return SessionHistory(items: []) }
+        let data = try Data(contentsOf: agent.transcript, options: .alwaysMapped)
+        return HistoryParser.parse(
+            data, windows: windows, subagents: subagents, subagentID: id, isFinished: agent.isFinished
+        )
     }
 
     public func startSession(_ configuration: SessionConfiguration) async throws -> any AgentSession {

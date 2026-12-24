@@ -9,6 +9,8 @@ struct PermissionPrompt {
     let requestID: String
     let toolName: String
     let toolUseID: String?
+    /// Set when a sub-agent asks.
+    let agentID: String?
     private let input: JSON
     private let suggestions: [JSON]
     private let decisionReason: String?
@@ -18,16 +20,18 @@ struct PermissionPrompt {
         self.requestID = requestID
         self.toolName = toolName
         toolUseID = request["tool_use_id"].string
+        agentID = request["agent_id"].string
         input = request["input"]
         suggestions = request["permission_suggestions"].array ?? []
         decisionReason = request["decision_reason"].string
     }
 
     /// - Parameter itemID: The transcript item of the call, if it is shown.
-    func approvalRequest(directory: String, itemID: String?) -> ApprovalRequest {
+    func approvalRequest(directory: String, itemID: String?, subagentID: Subagent.ID?) -> ApprovalRequest {
         ApprovalRequest(
             id: requestID,
             itemID: itemID,
+            subagentID: subagentID,
             subject: subject(directory: directory),
             reason: input["description"].string ?? decisionReason,
             sessionGrantLabel: sessionGrantLabel

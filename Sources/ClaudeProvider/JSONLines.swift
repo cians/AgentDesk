@@ -24,16 +24,22 @@ extension Data {
         }
     }
 
-    /// Whether the line can be a `user`, `assistant` or `system` record.
+    func containsBytes(of text: String) -> Bool {
+        range(of: Data(text.utf8)) != nil
+    }
+
+    /// Whether the line can be a `user`, `assistant` or `system` record, or report a background task.
     var mayBeMessageRecord: Bool {
         // Message records open with `parentUuid`; a line that opens with its type can be judged at once.
         if starts(with: Array(#"{"type":""#.utf8)) {
             let type = dropFirst(9)
+            if type.starts(with: Array("attachment\"".utf8)) { return containsBytes("<task-notification>") }
             return ["user\"", "assistant\"", "system\""].contains { type.starts(with: Array($0.utf8)) }
         }
         return containsBytes(#""type":"user""#)
             || containsBytes(#""type":"assistant""#)
             || containsBytes(#""type":"system""#)
+            || containsBytes("<task-notification>")
     }
 }
 
