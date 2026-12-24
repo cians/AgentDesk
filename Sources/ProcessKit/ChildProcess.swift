@@ -16,12 +16,14 @@ final class ChildProcess: @unchecked Sendable {
     private let error = Pipe()
     private let writer = DispatchQueue(label: "agentdesk.child.stdin")
     private let reader = DispatchQueue(label: "agentdesk.child.stdout")
+    private let errorReader = DispatchQueue(label: "agentdesk.child.stderr", qos: .utility)
 
     // Guarded by `lock`.
     private let lock = NSLock()
     private var errorTail = Data()
     private var exit: ExitStatus?
     private var isOutputFinished = false
+    private var isErrorFinished = false
     private var finishWaiters: [CheckedContinuation<Void, Never>] = []
 
     // Confined to `writer`.
@@ -52,10 +54,12 @@ final class ChildProcess: @unchecked Sendable {
             ))
         }
         try process.run()
-        read(output.fileHandleForReading, on: reader, handler: onOutput) { [weak self] in self?.outputDidFinish() }
-        read(error.fileHandleForReading, on: .global(qos: .utility), handler: { [weak self] chunk in
-            self?.appendError(chunk)
-        })
+        read(output.fileHandleForReading, on: reader, handler: onOutput) { [weak self] in
+            self?.streamDidFinish(\.isOutputFinished)
+        }
+        read(error.fileHandleForReading, on: errorReader, handler: { [weak self] in self?.appendError($0) }) {
+            [weak self] in self?.streamDidFinish(\.isErrorFinished)
+        }
     }
 
     func write(_ data: Data) {
@@ -99,11 +103,11 @@ final class ChildProcess: @unchecked Sendable {
         }
     }
 
-    /// Returns once the process has exited and its output has been delivered.
+    /// Returns once the process has exited and both of its output streams have been delivered.
     func waitUntilFinished() async {
         await withCheckedContinuation { continuation in
             let isDone = lock.withLock {
-                if exit != nil, isOutputFinished { return true }
+                if isFinished { return true }
                 finishWaiters.append(continuation)
                 return false
             }
@@ -122,7 +126,7 @@ final class ChildProcess: @unchecked Sendable {
         _ handle: FileHandle,
         on queue: DispatchQueue,
         handler: @escaping @Sendable (Data) -> Void,
-        completion: @escaping @Sendable () -> Void = {}
+        completion: @escaping @Sendable () -> Void
     ) {
         let descriptor = handle.fileDescriptor
         let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
@@ -152,18 +156,24 @@ final class ChildProcess: @unchecked Sendable {
     private func processDidExit(_ status: ExitStatus) {
         lock.withLock { exit = status }
         resumeWaitersIfFinished()
-        // A surviving grandchild can keep the pipe open; do not wait for it forever.
-        reader.asyncAfter(deadline: .now() + 1) { [self] in outputDidFinish() }
+        // A surviving grandchild can keep the pipes open; do not wait for it forever.
+        reader.asyncAfter(deadline: .now() + 1) { [self] in
+            streamDidFinish(\.isOutputFinished)
+            streamDidFinish(\.isErrorFinished)
+        }
     }
 
-    private func outputDidFinish() {
-        lock.withLock { isOutputFinished = true }
+    private func streamDidFinish(_ flag: ReferenceWritableKeyPath<ChildProcess, Bool>) {
+        lock.withLock { self[keyPath: flag] = true }
         resumeWaitersIfFinished()
     }
 
+    /// Call with `lock` held.
+    private var isFinished: Bool { exit != nil && isOutputFinished && isErrorFinished }
+
     private func resumeWaitersIfFinished() {
         let waiters = lock.withLock {
-            guard exit != nil, isOutputFinished else { return [CheckedContinuation<Void, Never>]() }
+            guard isFinished else { return [CheckedContinuation<Void, Never>]() }
             defer { finishWaiters = [] }
             return finishWaiters
         }
