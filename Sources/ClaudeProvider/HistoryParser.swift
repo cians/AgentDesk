@@ -54,6 +54,7 @@ struct HistoryParser {
         case "user": addUser(record)
         case "assistant": addAssistant(record)
         case "system" where record["subtype"].string == "compact_boundary": addCompaction(record)
+        case "system" where record["subtype"].string == "local_command": addCommandOutput(record)
         default: break
         }
     }
@@ -160,6 +161,21 @@ struct HistoryParser {
         }
         item.content = .tool(call)
         transcript.upsert(item)
+    }
+
+    /// What a slash command such as `/context` printed.
+    private mutating func addCommandOutput(_ record: JSON) {
+        guard let id = record["uuid"].string,
+              let match = record["content"].string?
+                  .firstMatch(of: /<local-command-stdout>((?s:.*?))<\/local-command-stdout>/)
+        else { return }
+        let text = match.1.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let timestamp = ClaudeTimestamp.date(record["timestamp"])
+        transcript.upsert(TranscriptItem(
+            id: id, timestamp: timestamp, content: .assistant(AssistantMessage(text: text))
+        ))
+        markActivity(at: timestamp)
     }
 
     private mutating func addCompaction(_ record: JSON) {

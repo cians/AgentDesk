@@ -4,7 +4,8 @@ import Foundation
 /// Reads the sidebar fields of one session file from its two ends; files can be hundreds of MB.
 enum SessionScanner {
     static let chunkSize = 128 * 1024
-    static let headLimit = 2 * 1024 * 1024
+    /// How far either end is read when the first chunk lacks the prompt or the last reply.
+    static let extendedSize = 2 * 1024 * 1024
 
     private struct Head {
         var directory: String?
@@ -37,12 +38,16 @@ enum SessionScanner {
         var data = (try? file.read(upToCount: length)) ?? Data()
         var head = scanHead(data)
         if head.prompt == nil, size > length {
-            length = headLimit
+            length = extendedSize
             try? file.seek(toOffset: 0)
             data = (try? file.read(upToCount: length)) ?? data
             head = scanHead(data)
         }
-        let tail = size > chunkSize ? readTail(file, size: size) : scanTail(data)
+        var tail = size > chunkSize ? readTail(file, size: size, length: chunkSize) : scanTail(data)
+        // Bookkeeping records appended after the last reply can fill the whole chunk.
+        if tail.modelID == nil, size > chunkSize {
+            tail = readTail(file, size: size, length: extendedSize)
+        }
 
         // A first prompt beyond the head, e.g. after a huge attachment, still leaves `last-prompt`.
         let prompt = head.prompt?.text
@@ -70,14 +75,14 @@ enum SessionScanner {
         guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? file.close() }
         guard let size = try? file.seekToEnd() else { return nil }
-        let tail = readTail(file, size: Int(size))
+        let tail = readTail(file, size: Int(size), length: chunkSize)
         return (tail.customTitle ?? tail.aiTitle)?.asSessionTitle()
     }
 
-    private static func readTail(_ file: FileHandle, size: Int) -> Tail {
-        let offset = max(0, size - chunkSize)
+    private static func readTail(_ file: FileHandle, size: Int, length: Int) -> Tail {
+        let offset = max(0, size - length)
         try? file.seek(toOffset: UInt64(offset))
-        var data = (try? file.read(upToCount: chunkSize)) ?? Data()
+        var data = (try? file.read(upToCount: length)) ?? Data()
         if offset > 0, let newline = data.firstIndex(of: 0x0A) { data = data[(newline + 1)...] }
         return scanTail(data)
     }

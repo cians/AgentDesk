@@ -147,10 +147,15 @@ public final class ClaudeProvider: AgentProvider {
         )
         let token = UUID()
         await processes.add(connection, as: token)
-        defer { connection.terminate() }
-        let value = try await body(connection, initialization)
+        let outcome: Result<Value, any Error>
+        do {
+            outcome = .success(try await body(connection, initialization))
+        } catch {
+            outcome = .failure(error)
+        }
+        connection.terminate()
         await processes.remove(token)
-        return value
+        return try outcome.get()
     }
 }
 

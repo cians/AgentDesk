@@ -16,6 +16,8 @@ enum ClaudeLaunch {
     static func sessionArguments(id: String, isResuming: Bool, settings: TurnSettings) -> [String] {
         var arguments = streaming + [
             "--include-partial-messages",
+            // Tells when a message was taken up, see `ClaudeSession.handleResult`.
+            "--replay-user-messages",
             "--permission-prompt-tool", "stdio",
             "--permission-mode", nativeMode(settings.permissionMode),
             // Only makes `bypassPermissions` selectable later.

@@ -15,7 +15,10 @@ actor ClaudeSession: AgentSession {
     }
 
     private struct Turn {
-        var number: Int
+        /// The `uuid` of the user message that started it.
+        var id: String
+        /// The CLI has echoed the message, so it is part of whatever is running now.
+        var isTakenUp = false
         var isInterrupted = false
         var interruptTimer: Task<Void, any Error>?
     }
@@ -31,7 +34,6 @@ actor ClaudeSession: AgentSession {
     private var applied: Applied
     private var translator = StreamTranslator()
     private var turn: Turn?
-    private var turnCount = 0
     private var isSending = false
     private var isDead = false
     private var prompts: [String: PermissionPrompt] = [:]
@@ -81,22 +83,22 @@ actor ClaudeSession: AgentSession {
         isSending = true
         defer { isSending = false }
 
-        let message = try UserContent.message(for: input)
+        let id = UUID().uuidString.lowercased()
+        let message = try UserContent.message(for: input, uuid: id)
         try await apply(settings)
         guard !isDead else { throw await connection.exitError() }
 
         translator.beginTurn()
-        turnCount += 1
-        turn = Turn(number: turnCount)
+        turn = Turn(id: id)
         connection.send(message)
     }
 
     func interrupt() async {
-        guard let number = turn?.number, turn?.isInterrupted == false else { return }
+        guard let id = turn?.id, turn?.isInterrupted == false else { return }
         turn?.isInterrupted = true
         turn?.interruptTimer = Task { [weak self, interruptTimeout] in
             try await Task.sleep(for: interruptTimeout)
-            await self?.abandon(turn: number)
+            await self?.abandon(turn: id)
         }
         connection.post(["subtype": "interrupt"])
     }
@@ -162,6 +164,7 @@ actor ClaudeSession: AgentSession {
 
     /// Follows state the CLI reports outside the transcript.
     private func track(_ message: JSON) {
+        if message["isReplay"].bool == true, message["uuid"].string == turn?.id { turn?.isTakenUp = true }
         if message["type"].string == "system", let mode = message["permissionMode"].string {
             applied.mode = mode
         }
@@ -217,10 +220,12 @@ actor ClaudeSession: AgentSession {
         for (model, usage) in message["modelUsage"].object ?? [:] {
             if let window = usage["contextWindow"].int { windows.record(window, for: model) }
         }
-        // A turn the CLI started itself to report a background task is not the one we are waiting for.
-        guard message["origin"]["kind"].string != "task-notification", let turn else { return }
+        defer { Task { await publishContextAndTitle() } }
+        guard let turn else { return }
+        // The CLI starts turns of its own to report background tasks. A message sent meanwhile is
+        // either folded into that turn, whose result is then ours, or queued for the next one.
+        if message["origin"]["kind"].string == "task-notification", !turn.isTakenUp { return }
         finishTurn(TurnOutcome.result(from: message, wasInterrupted: turn.isInterrupted))
-        Task { await publishContextAndTitle() }
     }
 
     // MARK: Turn end
@@ -229,7 +234,11 @@ actor ClaudeSession: AgentSession {
         guard let turn else { return }
         self.turn = nil
         turn.interruptTimer?.cancel()
-        for requestID in prompts.keys { continuation.yield(.approvalResolved(id: requestID)) }
+        // E.g. a background agent still asking: refuse, so the CLI is not left waiting.
+        for (requestID, prompt) in prompts {
+            reply(to: requestID, with: prompt.response(to: .deny(feedback: nil)))
+            continuation.yield(.approvalResolved(id: requestID))
+        }
         prompts = [:]
         yield(translator.finishTurn())
         continuation.yield(.item(TranscriptItem(
@@ -240,8 +249,8 @@ actor ClaudeSession: AgentSession {
     }
 
     /// The CLI ignored an interrupt; only killing it stops the turn.
-    private func abandon(turn number: Int) async {
-        guard turn?.number == number else { return }
+    private func abandon(turn id: String) async {
+        guard turn?.id == id else { return }
         await close()
     }
 

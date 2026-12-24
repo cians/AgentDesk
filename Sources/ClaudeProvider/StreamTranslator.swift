@@ -1,9 +1,9 @@
 import AgentCore
 import Foundation
 
-/// Translates the messages of the running turn into transcript events.
+/// Translates the CLI's messages into transcript events.
 struct StreamTranslator {
-    /// The turn's items as the app sees them, needed to update them later.
+    /// The session's live items as the app sees them, needed to update them later.
     private var transcript = TranscriptBuffer()
     private var messageID: String?
     /// Kind of each text or thinking block of the streaming message, by index.
@@ -15,8 +15,9 @@ struct StreamTranslator {
     private var startTimes: [String: Date] = [:]
     private var events: [AgentEvent] = []
 
+    /// A turn the CLI started itself may still be streaming, so only per-turn state is reset.
     mutating func beginTurn() {
-        self = StreamTranslator()
+        planID = nil
     }
 
     mutating func handle(_ message: JSON) -> [AgentEvent] {
@@ -116,10 +117,13 @@ struct StreamTranslator {
         let body = message["message"]
         guard let messageID = body["id"].string else { return }
         let timestamp = ClaudeTimestamp.date(message["timestamp"]) ?? Date()
+        // Output of a slash command is stored as a `system` record under this message's `uuid`,
+        // not under the message ID.
+        let commandID = message["local_command_run"].isNull ? nil : message["uuid"].string
         for block in body["content"].array ?? [] {
             let index = blockCounts[messageID, default: 0]
             blockCounts[messageID] = index + 1
-            let id = "\(messageID):\(index)"
+            let id = commandID ?? "\(messageID):\(index)"
             switch block["type"].string {
             case "text":
                 guard let text = block["text"].string, !text.isEmpty else { continue }

@@ -5,12 +5,13 @@ import UniformTypeIdentifiers
 
 /// Builds the `user` message of a turn.
 enum UserContent {
-    static func message(for input: UserInput) throws -> JSON {
+    static func message(for input: UserInput, uuid: String) throws -> JSON {
         var blocks: [JSON] = []
         if !input.promptText.isEmpty { blocks.append(["type": "text", "text": input.promptText]) }
         blocks += try input.images.map(imageBlock)
         return [
             "type": "user",
+            "uuid": uuid,
             "message": ["role": "user", "content": blocks] as JSON,
             "parent_tool_use_id": JSON.null,
         ]
