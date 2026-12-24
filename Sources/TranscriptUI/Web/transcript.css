@@ -141,12 +141,8 @@ code[data-kind] {
   min-width: 0;
 }
 
-.turn > .tool + .tool,
-.turn > .tool + .group,
-.turn > .group + .tool,
-.turn > .group + .group,
-.turn > .reasoning + .tool,
-.turn > .tool + .reasoning {
+/* Consecutive compact rows sit closer together than paragraphs do. */
+:is(.turn, .turn-items) > :is(.tool, .group, .reasoning, .agent) + :is(.tool, .group, .reasoning, .agent) {
   margin-top: -6px;
 }
 
@@ -726,13 +722,6 @@ pre code {
   gap: 8px;
 }
 
-.turn-items > .tool + .tool,
-.turn-items > .tool + .group,
-.turn-items > .group + .tool,
-.turn-items > .group + .group {
-  margin-top: -6px;
-}
-
 .turn-items:not(:empty) {
   padding: 10px 0 12px;
   border-bottom: 1px solid var(--line);
@@ -1013,6 +1002,125 @@ pre code {
 .file > .diff {
   border-width: 1px 0 0;
   border-radius: 0;
+}
+
+/* Sub-agents */
+
+.agent-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 26px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.agent-line > .agent-row {
+  margin: 0 -6px;
+  padding: 0 6px;
+  border-radius: 6px;
+}
+
+.agent-row:hover {
+  background: var(--hover);
+}
+
+.agent-row > * {
+  flex: none;
+}
+
+.agent-row > .title,
+.agent-row > .role {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.agent-row > .title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* The title takes what is left; the role keeps a readable width. */
+.agent-row > .role {
+  max-width: min(14em, 28vw);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.agent-row > .icon-chevron {
+  color: var(--muted);
+}
+
+.agent-state {
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.agent-state .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.agent-state.completed {
+  color: var(--added);
+}
+
+.agent-state.failed {
+  color: var(--error);
+}
+
+.agent-state.awaitingApproval {
+  color: var(--warning);
+}
+
+.icon-spinner {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.agent-output {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--muted);
+}
+
+.agent-output:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.agents .agent-row {
+  width: 100%;
+  padding: 4px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.agents .agent-row > .icon-chevron {
+  margin-left: auto;
+}
+
+/* The outline would be cut off by the card. */
+.agents .agent-row:focus-visible {
+  outline-offset: -3px;
 }
 
 /* Plan */

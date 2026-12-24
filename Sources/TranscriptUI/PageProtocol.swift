@@ -89,6 +89,7 @@ enum PageMessage: Equatable {
     case ready
     case openURL(URL)
     case openFile(path: String, line: Int?)
+    case openSubagent(id: String)
     case copy(String)
 
     private static let linkSchemes: Set<String> = ["http", "https", "mailto"]
@@ -111,6 +112,10 @@ enum PageMessage: Equatable {
             else { return nil }
             let line = (fields["line"] as? NSNumber)?.intValue
             self = .openFile(path: path, line: line.flatMap { $0 > 0 ? $0 : nil })
+        case "openSubagent":
+            guard let id = fields["id"] as? String, !id.isEmpty, id.utf8.count <= Self.maximumReferenceLength
+            else { return nil }
+            self = .openSubagent(id: id)
         case "copy":
             guard let text = fields["text"] as? String else { return nil }
             self = .copy(text)

@@ -14,6 +14,7 @@ final class TranscriptWebView: WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.preferences.tabFocusesLinks = true
         configuration.setURLSchemeHandler(ResourceScheme(webRoot: webRoot), forURLScheme: ResourceScheme.name)
         configuration.userContentController.add(bridge, name: messageHandlerName)
 
