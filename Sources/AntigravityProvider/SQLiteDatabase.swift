@@ -15,6 +15,12 @@ final class SQLiteDatabase {
             sqlite3_column_text(statement, column).map { String(cString: $0) }
         }
 
+        func data(_ column: Int32) -> Data? {
+            sqlite3_column_blob(statement, column).map {
+                Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, column)))
+            }
+        }
+
         func double(_ column: Int32) -> Double? {
             sqlite3_column_type(statement, column) == SQLITE_NULL
                 ? nil : sqlite3_column_double(statement, column)
@@ -27,6 +33,8 @@ final class SQLiteDatabase {
     init(readingFrom url: URL) throws {
         let path = url.path(percentEncoded: false)
         try open(path, flags: SQLITE_OPEN_READONLY)
+        // The client writes while we read.
+        sqlite3_busy_timeout(handle, 2_000)
         // A client that closes a WAL database removes the side files, and a read-only connection
         // cannot recreate them. Nobody is writing then, so the main file is the whole database.
         if sqlite3_exec(handle, "SELECT 1 FROM sqlite_master LIMIT 1", nil, nil, nil) == SQLITE_CANTOPEN,
@@ -35,8 +43,6 @@ final class SQLiteDatabase {
             handle = nil
             try open("\(url.absoluteString)?immutable=1", flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)
         }
-        // The client writes while we read.
-        sqlite3_busy_timeout(handle, 2_000)
     }
 
     private func open(_ name: String, flags: Int32) throws {

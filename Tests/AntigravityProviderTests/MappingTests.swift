@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 @testable import AntigravityProvider
 
 private func transcript(_ updates: [JSON], end: TurnSummary.Status? = .completed) -> [TranscriptItem] {
-    var mapper = UpdateMapper(namespace: "test")
+    var mapper = UpdateMapper(namespace: "test", conversationID: "c", isLive: false)
     var buffer = TranscriptBuffer()
     mapper.beginTurn()
     for update in updates { mapper.apply(update).forEach { buffer.apply($0) } }
@@ -124,7 +124,7 @@ private func call(_ name: String, kind: String, status: String = "completed", in
     }
 
     @Test func historyStripsPromptWrappersAndKeepsImages() {
-        var builder = HistoryBuilder()
+        var builder = HistoryBuilder(conversationID: "c")
         for content: JSON in [
             ["type": "text", "text": "<ADDITIONAL_METADATA>\nsecret\n</ADDITIONAL_METADATA>\n"],
             ["type": "text", "text": "<USER_REQUEST>\nlook at this\n</USER_REQUEST>"],

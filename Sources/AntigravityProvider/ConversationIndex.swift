@@ -77,6 +77,74 @@ struct ConversationIndex: Sendable {
         return storeHolding(id) ?? .cli
     }
 
+    /// The sub-conversations of a conversation, which live in the same store.
+    func subagents(of conversationID: String, in store: AntigravityStore) -> [SubagentRecord] {
+        // Best effort: without the index, sub-agents are just not resolved yet.
+        (try? rows(
+            in: store, where: "parent_conversation_id", equals: conversationID,
+            select: { columns in
+                [
+                    "conversation_id",
+                    columns.contains("raw_summary") ? "raw_summary" : "NULL",
+                    Self.running(columns),
+                    columns.contains("killed") ? "coalesce(killed, 0) IN (1, '1', 'true')" : "0",
+                ]
+            },
+            transform: { row in
+                let summary = row.data(1) ?? Data()
+                let seconds = Protobuf.field([17, 2, 1], in: summary)?.number ?? 0
+                let nanoseconds = Protobuf.field([17, 2, 2], in: summary)?.number ?? 0
+                return SubagentRecord(
+                    conversationID: row.string(0) ?? "",
+                    role: Protobuf.field([17, 8, 2], in: summary)?.string ?? "",
+                    created: Double(seconds) + Double(nanoseconds) / 1e9,
+                    isRunning: row.double(2) == 1,
+                    isKilled: row.double(3) == 1
+                )
+            }
+        )) ?? []
+    }
+
+    /// Whether the client is working on the conversation; `nil` when the index cannot tell.
+    func isRunning(_ conversationID: String, in store: AntigravityStore) -> Bool? {
+        let found = try? rows(
+            in: store, where: "conversation_id", equals: conversationID,
+            select: { [Self.running($0)] },
+            transform: { $0.double(0) == 1 }
+        )
+        return found?.first
+    }
+
+    private static func running(_ columns: Set<String>) -> String {
+        let status = columns.contains("status")
+            ? "coalesce(status, '') IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY', "
+                + "'CASCADE_RUN_STATUS_CANCELING')"
+            : "0"
+        // Set while background work, such as a sub-agent, is outstanding.
+        let busy = columns.contains("not_fully_idle") ? "coalesce(not_fully_idle, 0) IN (1, '1', 'true')" : "0"
+        return "(\(status) OR \(busy))"
+    }
+
+    private func rows<Value>(
+        in store: AntigravityStore,
+        where column: String,
+        equals value: String,
+        select: (Set<String>) -> [String],
+        transform: (SQLiteDatabase.Row) -> Value
+    ) throws -> [Value] {
+        let database = try SQLiteDatabase(readingFrom: store.summariesDatabase(in: gemini))
+        let columns = try Self.columns(of: database)
+        guard columns.contains(column) else { return [] }
+        return try database.rows(
+            "SELECT \(select(columns).joined(separator: ", ")) FROM conversation_summaries WHERE \(column) = ?",
+            [value], transform
+        )
+    }
+
+    private static func columns(of database: SQLiteDatabase) throws -> Set<String> {
+        Set(try database.rows("PRAGMA table_info(conversation_summaries)") { $0.string(1) ?? "" })
+    }
+
     private func storeHolding(_ id: String) -> AntigravityStore? {
         AntigravityStore.allCases.first {
             FileManager.default.fileExists(atPath: $0.conversationFile(id, in: gemini).path(percentEncoded: false))
@@ -120,7 +188,7 @@ struct ConversationIndex: Sendable {
     private func read(_ url: URL, store: AntigravityStore) throws -> Listing {
         let database = try SQLiteDatabase(readingFrom: url)
         // Older versions of the client lack some columns.
-        let columns = Set(try database.rows("PRAGMA table_info(conversation_summaries)") { $0.string(1) ?? "" })
+        let columns = try Self.columns(of: database)
         guard columns.contains("conversation_id") else { return Listing() }
         func column(_ name: String, or fallback: String) -> String {
             columns.contains(name) ? "coalesce(\(name), \(fallback))" : fallback
