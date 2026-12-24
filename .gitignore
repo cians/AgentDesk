@@ -8,4 +8,5 @@ DerivedData/
 Package.resolved
 node_modules/
 *.log
+!Tests/*/Fixtures/*.log
 .claude/settings.local.json
