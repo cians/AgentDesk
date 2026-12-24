@@ -15,6 +15,7 @@ enum Automation {
 
     static func makeApp() async -> AppModel? {
         guard let path = environment["AGENTDESK_AUTOMATION"] else { return nil }
+        _ = NSWindow.ignoreOcclusion
         let directory = URL(filePath: path)
         let paths = AppPaths(root: directory)
         let store = LibraryStore(file: paths.library)
@@ -112,7 +113,7 @@ enum Automation {
         case "appearance":
             NSApp.appearance = command["dark"].bool.map { NSAppearance(named: $0 ? .darkAqua : .aqua)! }
         case "script":
-            return try await evaluate(command["code"].string ?? "")
+            return try await evaluate(command["code"].string ?? "", inPanel: command["panel"].bool == true)
         case "quit":
             NSApp.terminate(nil)
         default:
@@ -229,8 +230,12 @@ enum Automation {
         }
     }
 
-    private static func evaluate(_ code: String) async throws -> JSON {
-        guard let view = mainWindow?.contentView?.firstWebView else { return ["error": "no web view"] }
+    /// The code is a function body: use `return`.
+    private static func evaluate(_ code: String, inPanel: Bool) async throws -> JSON {
+        let views = mainWindow?.contentView?.webViews ?? []
+        // The panel is the rightmost one.
+        let sorted = views.sorted { $0.convert(NSPoint.zero, to: nil).x < $1.convert(NSPoint.zero, to: nil).x }
+        guard let view = inPanel ? sorted.dropFirst().last : sorted.first else { return ["error": "no web view"] }
         let value = try await view.callAsyncJavaScript(code, contentWorld: .page)
         return ["value": "\(value ?? "null")"]
     }
@@ -239,10 +244,23 @@ enum Automation {
 import WebKit
 
 extension NSView {
-    fileprivate var firstWebView: WKWebView? {
-        if let view = self as? WKWebView { return view }
-        return subviews.lazy.compactMap(\.firstWebView).first
+    fileprivate var webViews: [WKWebView] {
+        if let view = self as? WKWebView { return [view] }
+        return subviews.flatMap(\.webViews)
     }
+}
+
+extension NSWindow {
+    /// WebKit stops painting while other windows cover ours, which is the normal state during
+    /// tests. This makes covered windows look visible to it.
+    fileprivate static let ignoreOcclusion: Void = {
+        guard let original = class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.occlusionState)),
+              let replacement = class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.alwaysVisible))
+        else { return }
+        method_exchangeImplementations(original, replacement)
+    }()
+
+    @objc private var alwaysVisible: NSWindow.OcclusionState { .visible }
 }
 
 extension NSScreen {
