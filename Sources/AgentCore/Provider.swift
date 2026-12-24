@@ -17,6 +17,10 @@ public protocol AgentProvider: AnyObject, Sendable {
     /// Full history of a session. Read-only: must not modify the client's store.
     func history(of session: SessionSummary) async throws -> SessionHistory
 
+    /// Transcript of a sub-agent of `session`, as far as the client has recorded it; also used while
+    /// the sub-agent is still running. Item IDs match those of the live `.subagent` events.
+    func subagentHistory(_ id: Subagent.ID, of session: SessionSummary) async throws -> SessionHistory
+
     /// Starts a new session, or continues `configuration.resuming`.
     func startSession(_ configuration: SessionConfiguration) async throws -> any AgentSession
 
@@ -25,6 +29,13 @@ public protocol AgentProvider: AnyObject, Sendable {
 
     /// Terminates every child process. Called when the app quits.
     func shutdown() async
+}
+
+extension AgentProvider {
+    /// For providers without sub-agents.
+    public func subagentHistory(_ id: Subagent.ID, of session: SessionSummary) async throws -> SessionHistory {
+        SessionHistory(items: [])
+    }
 }
 
 public struct SessionConfiguration: Sendable, Hashable {
@@ -45,7 +56,11 @@ public struct SessionConfiguration: Sendable, Hashable {
 ///
 /// Turn contract: `send` starts a turn and returns once the client accepted it. Exactly one
 /// `.turnFinished` follows every successful `send`, whatever happens (completion, interruption,
-/// failure, process death). The app never calls `send` while a turn is running.
+/// failure, process death). A `send` that throws emits no `.turnFinished`. The app never calls
+/// `send` while a turn is running.
+///
+/// Some clients also start turns on their own, e.g. to react to a background agent that finished.
+/// Such a turn begins with `.turnStarted` and ends with its own `.turnFinished`.
 public protocol AgentSession: AnyObject, Sendable {
     /// Known as soon as the session exists, before the first turn.
     var key: SessionKey { get }
@@ -106,7 +121,12 @@ public enum AgentEvent: Sendable, Hashable {
     case titleChanged(String)
     case contextUsage(ContextUsage)
     case commandsChanged([SlashCommand])
+    /// The client started a turn that was not requested through `send`.
+    case turnStarted
     case turnFinished(TurnResult)
+    /// Something happened inside a sub-agent; `event` is `.item` or `.textDelta`. May arrive between
+    /// turns. Approvals a sub-agent needs are reported as ordinary `.approvalRequested`.
+    indirect case subagent(id: Subagent.ID, event: AgentEvent)
 }
 
 public struct TurnResult: Sendable, Hashable {

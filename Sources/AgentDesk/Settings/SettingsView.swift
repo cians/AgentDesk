@@ -1,0 +1,134 @@
+import AgentCore
+import SwiftUI
+
+enum SettingsTab: String {
+    case general, clients, api
+    static let storageKey = "settingsTab"
+}
+
+struct SettingsView: View {
+    @AppStorage(SettingsTab.storageKey) private var tab = SettingsTab.clients.rawValue
+
+    var body: some View {
+        TabView(selection: $tab) {
+            Tab("通用", systemImage: "gearshape", value: SettingsTab.general.rawValue) { GeneralSettings() }
+            Tab("客户端", systemImage: "terminal", value: SettingsTab.clients.rawValue) { ClientSettings() }
+            Tab("第三方 API", systemImage: "network", value: SettingsTab.api.rawValue) { APISettings() }
+        }
+        .frame(width: 720, height: 520)
+    }
+}
+
+private struct GeneralSettings: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        @Bindable var app = app
+        Form {
+            Section {
+                Toggle(isOn: $app.showsAutomatedSessions) {
+                    Text("显示自动化会话")
+                    Text("由脚本、SDK 或评测任务在后台创建的会话。")
+                }
+                LabeledContent {
+                    Button("全部恢复") { app.unarchiveAll() }.disabled(app.archivedCount == 0)
+                } label: {
+                    Text("已归档的会话")
+                    Text("\(app.archivedCount) 个。归档只影响 AgentDesk，不改动客户端里的记录。")
+                }
+            }
+            Section {
+                LabeledContent {
+                    Button("在访达中显示") {
+                        try? FileManager.default.createDirectory(at: app.paths.workspaces, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(app.paths.workspaces)
+                    }
+                } label: {
+                    Text("无目录会话的工作区")
+                    Text("没有选择项目目录时，每个会话会在这里得到一个独立的空目录。")
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct ClientSettings: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Form {
+            ForEach([ProviderID.claude, .codex, .antigravity]) { ClientSection(id: $0) }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct ClientSection: View {
+    @Environment(AppModel.self) private var app
+    let id: ProviderID
+    @State private var path = ""
+
+    var body: some View {
+        let status = app.catalog.statuses[id]
+        Section {
+            LabeledContent {
+                if app.catalog.loading.contains(id) {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("重新检测") { Task { await app.reloadModels(of: id) } }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    FamilyIcon(family: id.family, size: 16)
+                    Text(id.displayName).fontWeight(.medium)
+                    if let version = status?.version { Text(version).foregroundStyle(.secondary) }
+                }
+                Label(statusText(status), systemImage: statusIcon(status))
+                    .foregroundStyle(status?.state == .ready ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+            }
+            if status?.state == .notSignedIn {
+                LabeledContent("登录") {
+                    Text(id.loginCommand).font(.body.monospaced()).textSelection(.enabled)
+                }
+            }
+            TextField(text: $path, prompt: Text(status?.executablePath?.abbreviatingHome ?? "自动查找")) {
+                Text("可执行文件")
+            }
+            .onSubmit { Task { await app.setExecutablePath(path, of: id) } }
+        }
+        .onAppear { path = app.executablePath(of: id) }
+    }
+
+    private func statusText(_ status: ProviderStatus?) -> String {
+        switch status?.state {
+        case .ready:
+            let count = app.catalog.models(of: id).count
+            return ["已就绪", status?.accountLabel, "\(count) 个模型"].compactMap(\.self).joined(separator: " · ")
+        case .notInstalled: return "没有找到可执行文件"
+        case .notSignedIn: return "尚未登录"
+        case .unavailable(let reason): return reason
+        case nil: return "正在检测…"
+        }
+    }
+
+    private func statusIcon(_ status: ProviderStatus?) -> String {
+        switch status?.state {
+        case .ready: "checkmark.circle"
+        case nil: "ellipsis.circle"
+        default: "exclamationmark.triangle"
+        }
+    }
+}
+
+extension ProviderID {
+    /// What to run in a terminal to sign in.
+    fileprivate var loginCommand: String {
+        switch self {
+        case .claude: "claude auth login"
+        case .codex: "codex login"
+        case .antigravity: "agy login"
+        case .api: ""
+        }
+    }
+}

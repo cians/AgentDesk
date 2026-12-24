@@ -6,6 +6,8 @@ public enum TranscriptAction: Sendable, Hashable {
     case openURL(URL)
     /// A file reference was clicked. `path` is absolute.
     case openFile(path: String, line: Int?)
+    /// A sub-agent of a tool call was clicked.
+    case openSubagent(id: String)
 }
 
 /// Feeds the web transcript. One controller per window; the web view is reused across sessions.

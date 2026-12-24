@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Drives a debug build of AgentDesk. See Sources/AgentDesk/Debug/Automation.swift.
+
+  Scripts/adctl DIR launch [--mock]        start dist/AgentDesk.app with its state in DIR
+  Scripts/adctl DIR snapshot path=/x.png   run one command; arguments are key=value (JSON or text)
+"""
+import json, os, subprocess, sys, time
+
+directory, command, *arguments = sys.argv[1:]
+directory = os.path.abspath(directory)
+os.makedirs(directory, exist_ok=True)
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def call(name, **values):
+    base = os.path.join(directory, f"{time.time_ns()}")
+    with open(base + ".tmp", "w") as file:
+        json.dump({"do": name, **values}, file)
+    os.rename(base + ".tmp", base + ".in.json")
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        if os.path.exists(base + ".out.json"):
+            time.sleep(0.01)
+            with open(base + ".out.json") as file:
+                result = json.load(file)
+            os.remove(base + ".out.json")
+            return result
+        time.sleep(0.02)
+    os.path.exists(base + ".in.json") and os.remove(base + ".in.json")
+    sys.exit("no answer: is the app running?")
+
+
+if command == "launch":
+    environment = dict(os.environ, AGENTDESK_AUTOMATION=directory)
+    if "--mock" in arguments:
+        environment["AGENTDESK_MOCK"] = "1"
+    with open(os.path.join(directory, "app.log"), "w") as log:
+        subprocess.Popen(
+            [os.path.join(root, "dist/AgentDesk.app/Contents/MacOS/AgentDesk")],
+            env=environment, stdout=log, stderr=log, start_new_session=True,
+        )
+    print(json.dumps(call("state")["windows"], ensure_ascii=False))
+else:
+    values = {}
+    for argument in arguments:
+        key, _, value = argument.partition("=")
+        try:
+            values[key] = json.loads(value)
+        except json.JSONDecodeError:
+            values[key] = value
+    print(json.dumps(call(command, **values), ensure_ascii=False, indent=1))

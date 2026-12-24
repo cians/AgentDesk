@@ -60,14 +60,35 @@ Reply through `control_response` with
   block in its own message (same `message.id`, one block per message, in block order).
 - `user` messages carry `tool_result` blocks plus a structured `tool_use_result`
   (`structuredPatch` for edits, `stdout`/`stderr` for Bash).
-- Messages with a non-null `parent_tool_use_id` belong to a sub-agent.
+- Messages with a non-null `parent_tool_use_id` belong to a sub-agent, see below.
 - `result` ends the turn: `subtype`, `is_error`, `result`, `errors`, `api_error_status`,
   `duration_ms`, `modelUsage[*].contextWindow`.
+
+### Sub-agents
+
+Started by the `Agent` tool (`Task` in old sessions): `input.description`, `.prompt`,
+`.subagent_type`, `.run_in_background`. AgentDesk uses the `tool_use` ID as `Subagent.id`.
+
+- With `--forward-subagent-text` the sub-agent's `user` and `assistant` messages arrive as whole
+  blocks (never as `stream_event`) with `parent_tool_use_id` set to that ID. Without the flag its
+  text and thinking are missing. Its prompt arrives first, as a `user` message.
+- `system`/`task_started` (`task_id`, `tool_use_id`, `description`, `subagent_type`,
+  `is_backgrounded`, `task_type`: `local_agent`, but also `local_bash`), `task_progress`,
+  `task_updated` (`patch.status`) and `task_notification` (`status`) report its state. Shell
+  commands use the same messages; `owned_by_subagent` marks those of a sub-agent.
+- **Background agents outlive the turn.** The tool result arrives at once ("Async agent
+  launched…"), `result` ends the turn, and sub-agent messages keep arriving. When the agent is done,
+  the CLI starts a turn of its own: `system`/`init` … `result` without any input from us.
+- Permission prompts of a sub-agent are ordinary `can_use_tool` requests with an `agent_id`.
+- History: `<project>/<session-id>/subagents/agent-<agent-id>.jsonl`, same record format, every
+  record has `isSidechain: true`. `agent-<agent-id>.meta.json` holds `toolUseId`, `agentType`,
+  `description`, `model`, `finished`. In the parent, `toolUseResult.agentId` names the agent, and a
+  user record starting with `<task-notification>` reports the end of a background agent.
 
 ### History
 
 `~/.claude/projects/<encoded-start-directory>/<session-id>.jsonl`, append-only, up to hundreds of
-MB. Sub-agent transcripts live in sub-directories and are not sessions.
+MB. Sub-directories hold sub-agent transcripts and other files; they are not sessions.
 
 - Useful types: `user`, `assistant`, `system`; `custom-title.customTitle`, `ai-title.aiTitle`
   (re-appended regularly, so the tail of the file has them), `last-prompt.lastPrompt`,
@@ -117,8 +138,17 @@ Quirks: commands arrive wrapped in `/bin/zsh -lc "…"`, the readable form is in
 `account/rateLimits/read` → `rateLimits.primary` / `.secondary` with `usedPercent`,
 `windowDurationMins`, `resetsAt` (Unix seconds).
 
+Sub-agents are threads of their own (`thread.source.subAgent.thread_spawn` with
+`parent_thread_id`, `agent_nickname`, `agent_role`) and are read with `thread/read` like any other;
+their thread ID is `Subagent.id`. The parent refers to them in two kinds of items:
+`collabAgentToolCall` (`tool` `spawnAgent`, `sendInput`, `wait`, `resumeAgent`, `closeAgent`, …;
+`receiverThreadIds`, `prompt`, `model`, `agentsStates[<thread>].status`) and, in other versions,
+`subAgentActivity` (`kind`, `agentThreadId`, `agentPath`). Notifications of a running sub-agent
+arrive on the same connection under its own `threadId`.
+
 Rollout files (`thread.path`, JSONL) contain `event_msg` records with `payload.type ==
-"token_count"` and `payload.info.last_token_usage` / `.model_context_window`.
+"token_count"` and `payload.info.last_token_usage` / `.model_context_window`. Codex compresses old rollouts to
+`.jsonl.zst` although `thread.path` still names the `.jsonl`; there is no context usage for those.
 
 ## Antigravity
 
@@ -146,6 +176,12 @@ store: `antigravity-cli` (default) or `antigravity` (`agy acp --app-data-dir ant
 `session/request_permission` offers `options[]` with `kind` `allow_once`, `allow_always`,
 `reject_once`; reply `{"outcome":{"outcome":"selected","optionId":…}}` or
 `{"outcome":{"outcome":"cancelled"}}`. Request IDs are strings.
+
+Sub-agents are started by the `invoke_subagent` tool (`args.Prompt`, `.Role`, `.TypeName`) and are
+conversations of their own, linked by `parent_conversation_id` in the index described next. The tool
+call does not name the conversation; match `Role` against field 17.8.2 of the protobuf in
+`raw_summary`, and the order of calls against the creation time in field 17.2. `session/load` works on
+sub-conversations (their replay lacks the prompt).
 
 `session/list` takes minutes with thousands of conversations. Read
 `~/.gemini/<store>/conversation_summaries.db` (SQLite, WAL) read-only instead: table

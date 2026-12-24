@@ -45,4 +45,11 @@ public actor EventCollector {
         for event in events { transcript.apply(event) }
         return transcript.items
     }
+
+    /// The transcript the side panel would show for a sub-agent.
+    public func transcript(ofSubagent id: Subagent.ID) -> [TranscriptItem] {
+        var transcript = TranscriptBuffer()
+        for case .subagent(id, let event) in events { transcript.apply(event) }
+        return transcript.items
+    }
 }
