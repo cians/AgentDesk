@@ -1,43 +1,11 @@
-import AgentCore
 import AppKit
 import SwiftUI
+import WebKit
 
 public enum TranscriptAction: Sendable, Hashable {
     case openURL(URL)
     /// A file reference was clicked. `path` is absolute.
     case openFile(path: String, line: Int?)
-}
-
-/// Feeds the web transcript. One controller per window; the web view is reused across sessions.
-@MainActor
-public final class TranscriptController {
-    public var onAction: ((TranscriptAction) -> Void)?
-
-    public init() {}
-
-    /// Replaces the whole transcript and scrolls to the end.
-    /// - Parameters:
-    ///   - workingDirectory: Resolves relative file references and shortens displayed paths.
-    ///   - runningSince: Start of the running turn; `nil` when idle.
-    public func show(
-        _ items: [TranscriptItem], sessionID: String, workingDirectory: String?, runningSince: Date? = nil
-    ) {}
-
-    /// Inserts the item, or replaces the one with the same ID.
-    public func upsert(_ item: TranscriptItem) {}
-
-    /// Appends streamed text to an `assistant`, `reasoning` or `tool` item.
-    public func append(_ delta: String, to itemID: String) {}
-
-    /// Shows or hides the "working" indicator at the end of the transcript.
-    public func setRunning(since start: Date?) {}
-
-    public func clear() {}
-
-    public func scrollToBottom() {}
-
-    /// Renders the visible part of the transcript. Used by automated UI checks.
-    public func snapshot() async -> NSImage? { nil }
 }
 
 public struct TranscriptView: View {
@@ -47,5 +15,30 @@ public struct TranscriptView: View {
         self.controller = controller
     }
 
-    public var body: some View { Color.clear }
+    public var body: some View {
+        WebViewHost(webView: controller.webView)
+    }
+}
+
+/// Lends the controller's single web view to whichever container SwiftUI currently shows.
+private struct WebViewHost: NSViewRepresentable {
+    let webView: WKWebView
+
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView()
+        attach(to: container)
+        return container
+    }
+
+    func updateNSView(_ container: NSView, context: Context) {
+        attach(to: container)
+    }
+
+    private func attach(to container: NSView) {
+        guard webView.superview !== container else { return }
+        webView.removeFromSuperview()
+        webView.frame = container.bounds
+        webView.autoresizingMask = [.width, .height]
+        container.addSubview(webView)
+    }
 }
