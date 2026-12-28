@@ -52,6 +52,9 @@ public struct LibraryState: Codable, Sendable, Hashable {
     /// User-specified executables, keyed by provider.
     public var executablePaths: [String: String] = [:]
     public var showsAutomatedSessions = false
+    public var appearance = Appearance()
+    /// How new sessions, and those never used here before, start out.
+    public var defaultPermissionMode = PermissionMode.auto
 
     public init() {}
 
@@ -65,6 +68,8 @@ public struct LibraryState: Codable, Sendable, Hashable {
         lastProvider = values.lenient(ProviderID.self, .lastProvider)
         executablePaths = try values.entries(String.self, .executablePaths)
         showsAutomatedSessions = values.lenient(Bool.self, .showsAutomatedSessions) ?? false
+        appearance = values.lenient(Appearance.self, .appearance) ?? Appearance()
+        defaultPermissionMode = values.lenient(PermissionMode.self, .defaultPermissionMode) ?? .auto
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -75,10 +80,13 @@ public struct LibraryState: Codable, Sendable, Hashable {
         try values.encodeIfPresent(lastProvider, forKey: .lastProvider)
         try values.encode(executablePaths, forKey: .executablePaths)
         try values.encode(showsAutomatedSessions, forKey: .showsAutomatedSessions)
+        try values.encode(appearance, forKey: .appearance)
+        try values.encode(defaultPermissionMode, forKey: .defaultPermissionMode)
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessions, projects, lastSettings, lastProvider, executablePaths, showsAutomatedSessions
+        case appearance, defaultPermissionMode
     }
 
     public subscript(session key: SessionKey) -> SessionOverlay {

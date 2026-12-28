@@ -39,10 +39,37 @@ the queue and the live session. `Tests/AgentDeskTests` pins the rules down:
   conversation is *pending*; if it never comes into being, the text returns to the new-session page.
 - Messages wait in the queue while a turn runs or the history loads. Text that will not be sent
   after all (stop, failure) goes back to the composer. Nothing the user wrote is ever dropped.
+- Other front ends may continue a session at any time. `AgentProvider.lastChange` tells when it was
+  last written to; `Conversation` compares that when the user returns to the session or to the app,
+  and before every message, and rereads the history if somebody else was faster. Nothing is polled.
+- A provider with `locksOpenSessions` (Codex) keeps others out while a session is live. Idle sessions
+  are let go when the app loses the focus. Grants "for this session" end with that.
 - *Busy* means a running turn, an open approval or a working background agent. Only idle sessions
   are disconnected (all but the three most recent), reloaded after changes made elsewhere, or moved
   to a new provider instance when the user changes the executable path.
 - Events count only while their session is the conversation's current one.
+
+## The side panel
+
+`SidePanelLayout` shows either the sub-agents (`SubagentPanel`) or files (`DocumentPanel`), which
+cover the former. `DocumentKind` decides how a file is shown: Markdown and source in a web page
+(`DocumentController`, `Web/document.html`), HTML without its scripts, PDF with PDFKit, images and
+Office documents through Quick Look. The file is read again when it changes. Directories and
+everything opened from the new-session page still go to `LinkOpener`.
+
+Images are previewed in the page itself (`Web/images.js`): local image files that a finished answer
+mentions or a tool has generated appear as thumbnails below it, and files that do not load are
+dropped without a trace. The enlarged view steps through all images of the page; its caption opens
+the file in the side panel. Attachments in the composer open in Quick Look.
+
+The app icon is `Resources/AppIcon.icon`; its layer is `Resources/Logo/app-icon.svg` without the
+background, which the system draws in its own shape.
+
+## Typography
+
+`Appearance` (fonts, text size, spacing) is part of `library.json`. The web pages receive it as
+`TranscriptStyle`, which sets the CSS variables `--sans`, `--mono`, `--px`, `--gap` and
+`--line-height`; write new styles in terms of these. The sidebar has fixed type.
 
 ## Where data lives
 
@@ -51,7 +78,7 @@ the queue and the live session. `Tests/AgentDeskTests` pins the rules down:
 | Claude Code, Codex, Antigravity sessions | the client's own store; AgentDesk only reads it |
 | Third-party API sessions and endpoints | `~/Library/Application Support/AgentDesk/api/` |
 | API keys | login keychain, service `AgentDesk API Keys` |
-| Titles, pins, archive flags, last settings | `~/Library/Application Support/AgentDesk/library.json` |
+| Titles, pins, archive flags, last settings, appearance | `~/Library/Application Support/AgentDesk/library.json` |
 | Scratch directories of sessions without a project | `~/Library/Application Support/AgentDesk/Workspaces/` |
 
 Because the clients own their sessions, a session started in AgentDesk shows up in the client's own

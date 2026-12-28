@@ -22,6 +22,8 @@ struct AgentDeskApp: App {
             }
         }
         .defaultSize(width: 1180, height: 780)
+        // Otherwise a window closed before quitting stays closed at the next launch.
+        .defaultLaunchBehavior(.presented)
         .commands { AppCommands(app: delegate.app) }
 
         Settings {
@@ -46,6 +48,12 @@ private struct AppCommands: Commands {
             Button("搜索会话") { focusSearch?() }.keyboardShortcut("k").disabled(focusSearch == nil)
         }
         SidebarCommands()
+        CommandGroup(before: .toolbar) {
+            Button("放大文字") { app?.changeTextSize(by: 1) }.keyboardShortcut("+")
+            Button("缩小文字") { app?.changeTextSize(by: -1) }.keyboardShortcut("-")
+            Button("默认大小") { app?.changeTextSize(by: nil) }.keyboardShortcut("0")
+            Divider()
+        }
         CommandMenu("会话") {
             Button("选择模型…") { showModelPicker?() }
                 .keyboardShortcut("m", modifiers: [.command, .shift])

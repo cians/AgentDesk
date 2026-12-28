@@ -14,6 +14,13 @@ public protocol AgentProvider: AnyObject, Sendable {
     /// by other front ends. Sub-agent and archived sessions are excluded.
     func sessions() async throws -> [SessionSummary]
 
+    /// When anything was last added to the session, by whichever front end. Cheap, as it is asked
+    /// whenever the user returns to the session. `nil` when the provider cannot tell.
+    func lastChange(of session: SessionSummary) async -> Date?
+
+    /// Whether other front ends cannot continue a session while it is open here.
+    var locksOpenSessions: Bool { get }
+
     /// Full history of a session. Read-only: must not modify the client's store.
     func history(of session: SessionSummary) async throws -> SessionHistory
 
@@ -32,6 +39,10 @@ public protocol AgentProvider: AnyObject, Sendable {
 }
 
 extension AgentProvider {
+    public func lastChange(of session: SessionSummary) async -> Date? { nil }
+
+    public var locksOpenSessions: Bool { false }
+
     /// For providers without sub-agents.
     public func subagentHistory(_ id: Subagent.ID, of session: SessionSummary) async throws -> SessionHistory {
         SessionHistory(items: [])

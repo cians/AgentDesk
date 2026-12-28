@@ -128,6 +128,12 @@ omits the `jsonrpc` field. The full schema can be generated with
 6. `turn/start` `{threadId, input, model, effort, approvalPolicy, approvalsReviewer, sandboxPolicy}`.
    Overrides stick for later turns. `turn/interrupt` `{threadId, turnId}`.
 
+**One writer per thread.** A process that has a thread loaded holds a lock on it; `thread/resume` in
+any other process fails with "already has an active writer". `thread/read` always works and reads the
+current state from disk. `thread/unsubscribe` alone keeps the lock for a long time; with
+`-c thread_unload_delay_secs=0` the thread closes within half a second. Until then `thread/resume`
+answers "is closing; retry".
+
 Notifications carry `threadId`. `item/started` and `item/completed` share the item ID;
 `item/agentMessage/delta`, `item/reasoning/summaryTextDelta` and
 `item/commandExecution/outputDelta` append. `turn/completed` ends the turn with
@@ -200,6 +206,15 @@ sub-conversations (their replay lacks the prompt).
   `not_fully_idle` in the index, and `session/load` the sub-conversation for its transcript.
 - `session/close` on a sub-conversation that is still working stops the agent.
 - The index does not record that an agent was interrupted, so history shows it as completed.
+
+**No locks, no rereading.** A process keeps every conversation it has loaded in memory, also after
+`session/close`, and never notices what another process adds. If it then takes a prompt, it writes its
+own version of the steps and the other process's turns are lost. AgentDesk therefore starts a new
+process for a conversation whose `last_modified_time` has changed (`ACPServer`). The same holds for
+other `agy` processes that still have a conversation in memory after AgentDesk has continued it;
+nothing can be done about that from here. (`--process-per-session` also avoids stale copies, but puts
+sub-conversations into processes of their own.) Loading does not change `last_modified_time`; a turn
+does within about five seconds.
 
 Further quirks: calls to MCP servers have the kind `execute`. The to-do list is a tool call,
 `update_steps`. `ask_question` puts its question into the chat and reports itself as failed. After

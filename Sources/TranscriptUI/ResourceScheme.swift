@@ -79,6 +79,7 @@ struct PageResource: Sendable {
 final class ResourceScheme: NSObject, WKURLSchemeHandler {
     nonisolated static let name = "agentdesk-transcript"
     static let indexURL = URL(string: "\(name)://app/index.html")!
+    static let documentURL = URL(string: "\(name)://app/document.html")!
 
     private let webRoot: URL?
     /// Requests still wanted. WebKit forbids answering a task it has stopped.

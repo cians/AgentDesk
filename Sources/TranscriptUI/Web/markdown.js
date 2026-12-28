@@ -223,5 +223,5 @@
     while (container.children.length > blocks.length) container.lastElementChild.remove();
   }
 
-  AD.markdown = { render };
+  AD.markdown = { render, highlight };
 })();

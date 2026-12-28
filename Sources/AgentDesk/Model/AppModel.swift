@@ -20,6 +20,15 @@ final class AppModel {
     let transcriptController = TranscriptController()
     /// Shows the selected sub-agent in the side panel.
     let subagentTranscriptController = TranscriptController()
+    /// Shows a text file in the side panel. Created when first needed, as it costs a process.
+    @ObservationIgnored private(set) lazy var documentController = {
+        let controller = DocumentController()
+        controller.style = TranscriptStyle(library.appearance)
+        controller.onAction = { [weak self] in self?.perform($0, isInPanel: true) }
+        hasDocumentController = true
+        return controller
+    }()
+    @ObservationIgnored private var hasDocumentController = false
     let apiProvider: APIProvider
 
     private(set) var providers: [any AgentProvider]
@@ -50,6 +59,7 @@ final class AppModel {
     @ObservationIgnored private let resolver: ProjectResolver
     @ObservationIgnored private let makeProviders: (LibraryState) -> [any AgentProvider]
     @ObservationIgnored private var lastRefresh = Date.distantPast
+    @ObservationIgnored private var isActive = true
     @ObservationIgnored private var sidebarTask: Task<Void, Never>?
     /// Replaced providers that still have work to finish.
     @ObservationIgnored private var retiredProviders: [any AgentProvider] = []
@@ -74,8 +84,11 @@ final class AppModel {
         sessions = cache.sessions
         catalog = ModelCatalog(cachedModels: cache.models)
         newSessionSettings = library.lastSettings ?? TurnSettings()
+        // One session with full access must not make it the rule.
+        newSessionSettings.permissionMode = library.defaultPermissionMode
         newSessionProvider = library.lastProvider ?? .claude
         rebuildSidebar()
+        applyAppearance()
     }
 
     func provider(_ id: ProviderID) -> any AgentProvider {
@@ -114,13 +127,19 @@ final class AppModel {
                 rebuildSidebar()
             }
         }
-        await reloadChangedConversation()
+        if ids == nil { await refreshCurrentConversation() }
     }
 
-    /// Called when the app becomes active.
-    func refreshIfStale() {
-        guard lastRefresh.timeIntervalSinceNow < -10 else { return }
-        Task { await refreshSessions() }
+    /// The user comes back from, or goes to, another app, where they may continue a session.
+    func setActive(_ isActive: Bool) {
+        self.isActive = isActive
+        for conversation in allConversations { conversation.isAway = !isActive }
+        guard isActive else { return }
+        Task {
+            // The open conversation first; the lists take longer.
+            await refreshCurrentConversation()
+            if lastRefresh.timeIntervalSinceNow < -10 { await refreshSessions() }
+        }
     }
 
     func reloadModels(of id: ProviderID) async {
@@ -130,12 +149,12 @@ final class AppModel {
     }
 
     /// If the selected conversation was continued in another front end, show the new messages.
-    private func reloadChangedConversation() async {
-        guard let conversation = currentConversation, !conversation.isBusy, conversation.phase == .ready,
-              let key = conversation.key, let summary = summary(of: key),
-              summary.updatedAt.timeIntervalSince(conversation.lastActivity) > 5
+    private func refreshCurrentConversation() async {
+        guard let conversation = currentConversation, await conversation.refresh(), let key = conversation.key
         else { return }
-        await conversation.reload(from: summary)
+        if currentConversation === conversation { updateLibrary { $0[session: key].lastViewedAt = .now } }
+        // Its title and place in the sidebar may have changed as well.
+        await refreshSessions(of: [key.provider])
     }
 
     private func saveLaunchCache() {
@@ -213,7 +232,7 @@ final class AppModel {
             Task { await conversation.loadHistory() }
         } else {
             // It may have been continued elsewhere while another conversation was visible.
-            Task { await reloadChangedConversation() }
+            Task { await refreshCurrentConversation() }
         }
         currentConversationChanged()
     }
@@ -255,7 +274,7 @@ final class AppModel {
         return TurnSettings(
             modelID: summary.modelID ?? model?.id,
             effort: summary.effort,
-            permissionMode: newSessionSettings.permissionMode
+            permissionMode: library.defaultPermissionMode
         )
     }
 
@@ -265,6 +284,27 @@ final class AppModel {
             .filter { $0.isConnected && !$0.isBusy && $0 !== currentConversation }
             .sorted { $0.lastActivity > $1.lastActivity }
         for conversation in idle.dropFirst(3) { Task { await conversation.disconnect() } }
+    }
+
+    // MARK: Links
+
+    /// - Parameter isInPanel: The link was in the side panel rather than in the conversation.
+    func perform(_ action: TranscriptAction, isInPanel: Bool) {
+        switch action {
+        case .openURL(let url):
+            LinkOpener.open(url)
+        case .openFile(let path, let line):
+            var isDirectory: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            if let documents = currentConversation?.documents, !exists || !isDirectory.boolValue {
+                documents.open(path, line: line)
+            } else {
+                LinkOpener.openFile(at: path)
+            }
+        case .openSubagent(let id):
+            currentConversation?.documents.isPresented = false
+            currentConversation?.subagents.open(id, nested: isInPanel)
+        }
     }
 
     // MARK: New sessions
@@ -293,6 +333,7 @@ final class AppModel {
             $0.lastSettings = newSessionSettings
             $0.lastProvider = newSessionProvider
         }
+        newSessionSettings.permissionMode = library.defaultPermissionMode
         observe(conversation)
         pendingConversations.append(conversation)
         startingConversation = conversation
@@ -301,6 +342,7 @@ final class AppModel {
     }
 
     private func observe(_ conversation: Conversation) {
+        conversation.isAway = !isActive
         conversation.onChange = { [weak self, weak conversation] change in
             guard let self, let conversation else { return }
             handle(change, of: conversation)
@@ -482,6 +524,36 @@ final class AppModel {
     var showsAutomatedSessions: Bool {
         get { library.showsAutomatedSessions }
         set { updateLibrary { $0.showsAutomatedSessions = newValue } }
+    }
+
+    var defaultPermissionMode: PermissionMode {
+        get { library.defaultPermissionMode }
+        set {
+            updateLibrary { $0.defaultPermissionMode = newValue }
+            newSessionSettings.permissionMode = newValue
+        }
+    }
+
+    var appearance: Appearance {
+        get { library.appearance }
+        set {
+            guard newValue != library.appearance else { return }
+            updateLibrary { $0.appearance = newValue }
+            applyAppearance()
+        }
+    }
+
+    private func applyAppearance() {
+        let style = TranscriptStyle(library.appearance)
+        transcriptController.style = style
+        subagentTranscriptController.style = style
+        if hasDocumentController { documentController.style = style }
+    }
+
+    /// - Parameter step: Points to add; `nil` returns to the default size.
+    func changeTextSize(by step: Double?) {
+        let size = step.map { appearance.textSize + $0 } ?? Appearance().textSize
+        appearance.textSize = min(max(size, Appearance.textSizes.lowerBound), Appearance.textSizes.upperBound)
     }
 
     func executablePath(of id: ProviderID) -> String { library.executablePaths[id.rawValue] ?? "" }

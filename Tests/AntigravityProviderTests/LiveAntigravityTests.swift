@@ -61,4 +61,46 @@ struct LiveAntigravityTests {
         await resumed.close()
         await provider.shutdown()
     }
+
+    /// Two programs take turns in one conversation, both keeping their process. Uses a store of its own.
+    @Test func conversationPassesBetweenPrograms() async throws {
+        let root = URL(filePath: NSTemporaryDirectory()).appending(path: "agentdesk-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var launcher = AgyLauncher.installed(executablePath: nil)
+        let connect = launcher.connect
+        launcher.connect = { try await connect($0 + ["--gemini-dir", root.path(percentEncoded: false)]) }
+        let (here, elsewhere) = (
+            AntigravityProvider(launcher: launcher, geminiDirectory: root),
+            AntigravityProvider(launcher: launcher, geminiDirectory: root)
+        )
+        let settings = TurnSettings(modelID: "gemini-4-carbon", effort: "low")
+
+        func say(_ text: String, with provider: AntigravityProvider, in id: String?) async throws -> (String, SessionKey) {
+            let session = try await provider.startSession(SessionConfiguration(
+                directory: root.path(percentEncoded: false), resuming: id, settings: settings
+            ))
+            let events = EventCollector(session.events)
+            try await session.send(UserInput(text: text), settings: settings)
+            #expect(try #require(await events.turnResult(timeout: .seconds(60))).status == .completed)
+            let answer = await events.answers.joined()
+            await session.close()
+            return (answer, session.key)
+        }
+
+        let (_, key) = try await say("Remember APPLE. Reply only: ok", with: here, in: nil)
+        let summary = SessionSummary(key: key, title: "live", directory: root.path(percentEncoded: false), updatedAt: .now)
+        _ = try await here.history(of: summary)
+        let before = try #require(await here.lastChange(of: summary))
+        _ = try await say("Remember BANANA too. Reply only: ok", with: elsewhere, in: key.id)
+        #expect(try #require(await here.lastChange(of: summary)) > before)
+        let prompts = try await here.history(of: summary).items.compactMap {
+            if case .user(let message) = $0.content { message.text } else { nil }
+        }
+        #expect(prompts.count == 2)
+        let (answer, _) = try await say("List all words to remember, nothing else.", with: here, in: key.id)
+        #expect(answer.contains("APPLE") && answer.contains("BANANA"))
+        await here.shutdown()
+        await elsewhere.shutdown()
+    }
 }

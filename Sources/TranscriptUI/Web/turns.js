@@ -382,6 +382,8 @@
       if (work.length || turn.end.data.status !== "completed") blocks.push(turnHeader(turn, work, rev, introduced));
       blocks.push(...render(before.filter(isProblem)), ...render(items.slice(start, end)),
         ...render(after.filter((item) => !introduced.has(item.id))));
+      const images = AD.images.galleryBlock(turn, items.slice(start, end));
+      if (images) blocks.push(images);
       const agents = agentsBlock(turn, introduced);
       if (agents) blocks.push(agents);
     } else {

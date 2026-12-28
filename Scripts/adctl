@@ -65,16 +65,16 @@ if command == "quit":
     stop(politely=True)
 elif command == "launch":
     stop(politely=False)
-    environment = dict(os.environ, AGENTDESK_AUTOMATION=directory)
+    # Launch Services rather than the executable: started directly, the app gets no window.
+    log = os.path.join(directory, "app.log")
+    open(log, "w").close()
+    environment = ["--env", f"AGENTDESK_AUTOMATION={directory}"]
     if "--mock" in arguments:
-        environment["AGENTDESK_MOCK"] = "1"
-    with open(os.path.join(directory, "app.log"), "w") as log:
-        process = subprocess.Popen(
-            [os.path.join(root, "dist/AgentDesk.app/Contents/MacOS/AgentDesk")],
-            env=environment, stdout=log, stderr=log, start_new_session=True,
-        )
+        environment += ["--env", "AGENTDESK_MOCK=1"]
+    app = os.path.join(root, "dist/AgentDesk.app")
+    subprocess.run(["open", "-n", "-g", app, "--stdout", log, "--stderr", log, *environment], check=True)
     with open(pid_file, "w") as file:
-        file.write(str(process.pid))
+        file.write(str(call("state")["pid"]))
     print(json.dumps(call("state")["windows"], ensure_ascii=False))
 else:
     values = {}

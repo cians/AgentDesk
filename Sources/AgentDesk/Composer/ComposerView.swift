@@ -1,4 +1,5 @@
 import AgentCore
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -23,14 +24,15 @@ struct ComposerView: View {
             PromptEditor(
                 text: $draft.text,
                 placeholder: placeholder,
+                font: app.appearance.nativeFont,
                 focusToken: [AnyHashable(conversation?.id), AnyHashable(app.focusRequests)],
                 onKey: handle,
                 onPasteImage: { draft.attach(pastedImage: $0, in: app.paths.pastedImages) },
                 onPasteFiles: { draft.attach($0) }
             )
             .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .frame(minHeight: 44, alignment: .top)
+            .padding(.top, 11)
+            .frame(minHeight: 38, alignment: .top)
             toolbar
         }
         .background(Theme.composer, in: .rect(cornerRadius: 20))
@@ -69,7 +71,7 @@ struct ComposerView: View {
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 9)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder
@@ -220,12 +222,15 @@ private struct QueueStrip: View {
 
 private struct AttachmentStrip: View {
     @Binding var attachments: [Attachment]
+    @State private var previewed: URL?
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(attachments) { attachment in
                     AttachmentChip(attachment: attachment) {
+                        previewed = attachment.path.map { URL(filePath: $0) }
+                    } onRemove: {
                         attachments.removeAll { $0.id == attachment.id }
                     }
                 }
@@ -234,16 +239,19 @@ private struct AttachmentStrip: View {
             .padding(.top, 12)
         }
         .scrollIndicators(.never)
+        .quickLookPreview($previewed, in: attachments.compactMap(\.path).map { URL(filePath: $0) })
     }
 }
 
 private struct AttachmentChip: View {
     let attachment: Attachment
+    let onOpen: () -> Void
     let onRemove: () -> Void
     @State private var isHovering = false
 
     var body: some View {
-        content
+        Button(action: onOpen) { content.contentShape(.rect) }
+            .buttonStyle(.plain)
             .overlay(alignment: .topTrailing) {
                 if isHovering {
                     Button("移除", systemImage: "xmark.circle.fill", action: onRemove)
@@ -255,7 +263,7 @@ private struct AttachmentChip: View {
                 }
             }
             .onHover { isHovering = $0 }
-            .help(attachment.name)
+            .help("预览 \(attachment.name)")
     }
 
     @ViewBuilder

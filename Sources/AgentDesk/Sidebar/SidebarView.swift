@@ -168,6 +168,38 @@ private struct SectionHeader<Action: View>: View {
     }
 }
 
+/// Fixed height and a highlight under the pointer. What a row shows on hover must never resize it,
+/// or the list moves under the pointer.
+private struct SidebarRowStyle: ViewModifier {
+    /// Selected rows already have the list's own highlight.
+    var isSelected = false
+    /// Highlighted like a selection, for rows that are not part of the list's selection.
+    var isActive = false
+    var onHover: (Bool) -> Void = { _ in }
+    @State private var isHovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(height: Theme.sidebarRowHeight)
+            // The list's own padding belongs to the row as well, so that there are no gaps between rows.
+            .padding(.vertical, Theme.sidebarRowPadding)
+            .contentShape(.rect)
+            .onHover {
+                isHovering = $0
+                onHover($0)
+            }
+            .padding(.vertical, -Theme.sidebarRowPadding)
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 8).fill(fill).padding(.horizontal, 10)
+            )
+    }
+
+    private var fill: Color {
+        if isActive { return Theme.subtleFill }
+        return isHovering && !isSelected ? Theme.hoverFill : .clear
+    }
+}
+
 private struct NewSessionRow: View {
     @Environment(AppModel.self) private var app
 
@@ -175,15 +207,11 @@ private struct NewSessionRow: View {
         Button { app.showNewSession() } label: {
             Label("新建会话", systemImage: "square.and.pencil")
                 .font(Theme.sidebarFont)
-                .frame(maxWidth: .infinity, minHeight: Theme.sidebarRowHeight, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .listRowBackground(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(app.currentConversation == nil ? Theme.subtleFill : .clear)
-                .padding(.horizontal, 10)
-        )
+        .modifier(SidebarRowStyle(isActive: app.currentConversation == nil))
         .help("新建会话（⌘N）")
     }
 }
@@ -248,8 +276,7 @@ private struct ProjectRow: View {
                 .help("在「\(project.name)」中新建会话")
             }
         }
-        .frame(minHeight: Theme.sidebarRowHeight)
-        .onHover { isHovering = $0 }
+        .modifier(SidebarRowStyle { isHovering = $0 })
         .contextMenu { menu }
         .help(project.path.abbreviatingHome)
         .selectionDisabled()
@@ -281,8 +308,7 @@ private struct SessionRow: View {
             trailing
         }
         .padding(.leading, indent)
-        .frame(minHeight: Theme.sidebarRowHeight)
-        .onHover { isHovering = $0 }
+        .modifier(SidebarRowStyle(isSelected: app.selectedKey == row.id) { isHovering = $0 })
         .help(row.title)
     }
 

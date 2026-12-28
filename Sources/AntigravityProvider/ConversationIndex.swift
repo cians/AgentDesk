@@ -115,6 +115,20 @@ struct ConversationIndex: Sendable {
         return found?.first
     }
 
+    /// When the conversation was last changed, by whichever process.
+    func lastChange(of conversationID: String, in store: AntigravityStore) -> Date? {
+        let found = try? rows(
+            in: store, where: "conversation_id", equals: conversationID,
+            select: { [$0.contains("last_modified_time") ? Self.seconds("last_modified_time") : "NULL"] },
+            transform: { $0.double(0) }
+        )
+        return found?.first.flatMap(\.self).map { Date(timeIntervalSince1970: $0) }
+    }
+
+    private static func seconds(_ column: String) -> String {
+        "CASE WHEN \(column) >= '1971' THEN (julianday(\(column)) - 2440587.5) * 86400.0 END"
+    }
+
     private static func running(_ columns: Set<String>) -> String {
         let status = columns.contains("status")
             ? "coalesce(status, '') IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY', "
@@ -212,7 +226,7 @@ struct ConversationIndex: Sendable {
                    substr(\(column("preview", or: "''")), 1, 500),
                    \(workspace),
                    \(column("app_data_dir", or: "''")),
-                   CASE WHEN \(modified) >= '1971' THEN (julianday(\(modified)) - 2440587.5) * 86400.0 END,
+                   \(Self.seconds(modified)),
                    \(temporary),
                    \(hidden),
                    \(steps)

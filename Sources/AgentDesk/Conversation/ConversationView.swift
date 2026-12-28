@@ -7,10 +7,19 @@ struct ConversationView: View {
     @Bindable var conversation: Conversation
 
     var body: some View {
-        SidePanelLayout(isPresented: conversation.subagents.isPresented) {
+        let (documents, subagents) = (conversation.documents, conversation.subagents)
+        SidePanelLayout(isPresented: documents.isPresented || subagents.isPresented) {
             main
         } panel: {
-            SubagentPanelView(panel: conversation.subagents, provider: conversation.provider)
+            // Files cover the sub-agents, whose transcripts link to them.
+            if documents.isPresented {
+                DocumentPanelView(
+                    panel: documents, onBack: subagents.isPresented ? { documents.isPresented = false } : nil,
+                    onClose: { (documents.isPresented, subagents.isPresented) = (false, false) }
+                )
+            } else {
+                SubagentPanelView(panel: subagents, provider: conversation.provider)
+            }
         }
         .background(Theme.background)
         .navigationTitle(app.title(of: conversation))
@@ -54,7 +63,7 @@ struct ConversationView: View {
             }
             .frame(maxWidth: Theme.contentWidth)
             .padding(.horizontal, 20)
-            .padding(.bottom, 16)
+            .padding(.bottom, 12)
         }
     }
 
@@ -83,9 +92,20 @@ private struct ConversationToolbar: ToolbarContent {
             }
             .help("打开工作目录")
         }
+        if conversation.documents.current != nil {
+            ToolbarItem(placement: .primaryAction) {
+                Button("文档", systemImage: "doc.text") { conversation.documents.isPresented.toggle() }
+                    .help("在右侧栏查看打开过的文件")
+            }
+        }
         if !conversation.subagents.agents.isEmpty {
             ToolbarItem(placement: .primaryAction) {
-                Button("子 Agent", systemImage: "person.2") { conversation.subagents.toggle() }
+                Button("子 Agent", systemImage: "person.2") {
+                    // A file covers the panel, so the button brings it back rather than closing it.
+                    let isCovered = conversation.documents.isPresented
+                    conversation.documents.isPresented = false
+                    if !isCovered || !conversation.subagents.isPresented { conversation.subagents.toggle() }
+                }
                     .badge(conversation.subagents.runningCount)
                     .help("在右侧栏查看子 Agent")
             }

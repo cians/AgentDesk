@@ -33,7 +33,8 @@ struct SessionInbox: Sendable {
     }
 }
 
-/// One running `agy acp` process. It serves many sessions and routes messages by `sessionId`.
+/// One running `agy acp` process. It serves many sessions and routes messages by `sessionId`. The
+/// process ends with the last reference to the connection.
 actor ACPConnection {
     private nonisolated let transport: any LineTransport
     private nonisolated let peer: JSONRPCPeer
@@ -45,6 +46,9 @@ actor ACPConnection {
     private var submissions: [String: SessionInbox] = [:]
     /// Parents of the sub-conversations loaded here.
     private var parents: [String: String] = [:]
+    /// The conversations in the process's memory with the state it has read, see `ACPServer`. `nil`
+    /// once a session here may have added to the conversation.
+    private var readStates: [String: Date?] = [:]
     private var pendingCreations = 0
     /// Messages about sessions that `session/new` has not yet returned to us.
     private var unclaimed: [(sessionID: String, message: SessionMessage)] = []
@@ -54,6 +58,8 @@ actor ACPConnection {
         self.transport = transport
         peer = JSONRPCPeer(transport: transport)
     }
+
+    deinit { transport.terminate() }
 
     /// Connects and performs the handshake.
     static func open(_ transport: any LineTransport) async throws -> ACPConnection {
@@ -112,6 +118,16 @@ actor ACPConnection {
 
     // MARK: Sessions
 
+    /// Announces that the conversation is about to be loaded or resumed.
+    /// - Returns: `false` when the process has an older copy in memory and would use that.
+    func willRead(_ conversationID: String, lastChange: Date?) -> Bool {
+        guard let known = readStates[conversationID] else {
+            readStates.updateValue(lastChange, forKey: conversationID)
+            return true
+        }
+        return known != nil && known == lastChange
+    }
+
     /// Creates a conversation. This writes to disk at once, so only call it for a real session.
     func create(directory: String) async throws -> (result: JSON, inbox: SessionInbox) {
         pendingCreations += 1
@@ -129,6 +145,7 @@ actor ACPConnection {
     /// Makes the returned inbox the receiver of everything about a live session.
     func attach(_ sessionID: String, directory: String) -> SessionInbox {
         let inbox = SessionInbox(sessionID: sessionID, directory: directory)
+        readStates.updateValue(nil, forKey: sessionID)
         for entry in unclaimed where entry.sessionID == sessionID { inbox.continuation.yield(entry.message) }
         unclaimed.removeAll { $0.sessionID == sessionID }
         if isClosed {

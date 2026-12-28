@@ -72,6 +72,16 @@ public final class CodexProvider: AgentProvider {
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    public func lastChange(of session: SessionSummary) async -> Date? {
+        let response = try? await server.call(
+            "thread/read", ["threadId": session.key.id, "includeTurns": false], timeout: .seconds(10)
+        )
+        return response?["thread"]["updatedAt"].double.map { Date(timeIntervalSince1970: $0) }
+    }
+
+    /// Codex allows one writer per thread, across all processes.
+    public var locksOpenSessions: Bool { true }
+
     public func history(of session: SessionSummary) async throws -> SessionHistory {
         try await history(ofThread: session.key.id)
     }
@@ -138,10 +148,8 @@ public final class CodexProvider: AgentProvider {
         try await server.register(resumed)
         if let roster = rosters.withLock({ $0[threadID] }) { await resumed.seed(roster) }
         do {
-            let response = try await connection.call(
-                "thread/resume",
-                params.setting("threadId", to: threadID).setting("excludeTurns", to: true),
-                timeout: .seconds(180)
+            let response = try await resume(
+                params.setting("threadId", to: threadID).setting("excludeTurns", to: true), on: connection
             )
             await resumed.restore(from: response["thread"])
         } catch {
@@ -161,13 +169,27 @@ public final class CodexProvider: AgentProvider {
 
     // MARK: Private
 
+    /// A thread that was let go a moment ago may still be closing, which takes a fraction of a second.
+    private func resume(_ params: JSON, on connection: CodexConnection) async throws -> JSON {
+        for _ in 0..<30 {
+            do {
+                return try await connection.call("thread/resume", params, timeout: .seconds(180))
+            } catch AgentError.requestFailed(let message) where message.contains("is closing") {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        return try await connection.call("thread/resume", params, timeout: .seconds(180))
+    }
+
     private static func launch(executablePath: String?) async throws -> any LineTransport {
         guard let executable = await ExecutableLocator.locate("codex", override: executablePath) else {
             throw AgentError.notInstalled(.codex)
         }
         let process = LineProcess(
             executable: executable,
-            arguments: ["app-server"],
+            // By default a thread stays loaded, and thereby locked for the Codex app and the CLI, long
+            // after its last subscriber has gone.
+            arguments: ["-c", "thread_unload_delay_secs=0", "app-server"],
             environment: await ShellEnvironment.shared.variables()
         )
         try process.start()

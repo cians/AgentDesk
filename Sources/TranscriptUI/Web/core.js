@@ -74,7 +74,45 @@ const AD = {
     return template.content.firstElementChild.cloneNode(true);
   };
 
+  // Fonts, size and spacing chosen by the user; the style sheet turns them into everything else.
+  AD.setStyle = (json) => {
+    const style = JSON.parse(json);
+    const root = document.documentElement.style;
+    const font = (name, family) => {
+      if (!family) return root.removeProperty(name);
+      root.setProperty(name, "");
+      const fallback = getComputedStyle(document.documentElement).getPropertyValue(name);
+      root.setProperty(name, `"${family.replace(/["\\\n]/g, "")}", ${fallback}`);
+    };
+    font("--sans", style.textFont);
+    font("--mono", style.codeFont);
+    root.setProperty("--px", `${style.textSize / 14}px`);
+    root.setProperty("--gap", `${style.gap}px`);
+    root.setProperty("--line-height", String(style.lineHeight));
+  };
+
   AD.post = (message) => window.webkit?.messageHandlers?.agentdesk?.postMessage(message);
+
+  // Handles a click on a reference to a file or web address.
+  AD.openLink = (event) => {
+    const link = event.target.closest("[data-kind]");
+    if (!link) return false;
+    event.preventDefault();
+    if (link.dataset.kind === "url") AD.post({ type: "openURL", url: link.dataset.target });
+    else AD.post({ type: "openFile", path: link.dataset.target, line: Number(link.dataset.line) || null });
+    return true;
+  };
+
+  AD.copy = (button) => {
+    const text = button.hasAttribute("data-copy-code")
+      ? button.closest(".code-block").querySelector("code").textContent
+      : button.adCopy;
+    if (typeof text !== "string") return;
+    AD.post({ type: "copy", text });
+    button.classList.add("copied");
+    clearTimeout(button.adTimer);
+    button.adTimer = setTimeout(() => button.classList.remove("copied"), 1500);
+  };
 
   AD.copyButton = (text, label = "复制") => {
     const button = AD.h("button", { class: "copy", "data-copy": true, title: label, "aria-label": label },

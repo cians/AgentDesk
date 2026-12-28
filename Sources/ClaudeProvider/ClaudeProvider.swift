@@ -69,6 +69,10 @@ public final class ClaudeProvider: AgentProvider {
         await store.sessions()
     }
 
+    public func lastChange(of session: SessionSummary) async -> Date? {
+        store.file(of: session.key.id).flatMap(SessionScanner.lastMessageDate)
+    }
+
     public func history(of session: SessionSummary) async throws -> SessionHistory {
         guard let file = store.file(of: session.key.id) else {
             throw AgentError.requestFailed("找不到这个会话的记录。")

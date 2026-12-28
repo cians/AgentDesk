@@ -24,19 +24,14 @@ struct RootView: View {
             Text($0)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            app.refreshIfStale()
+            app.setActive(true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            app.setActive(false)
         }
         .onAppear {
-            app.transcriptController.onAction = { perform($0, isInPanel: false) }
-            app.subagentTranscriptController.onAction = { perform($0, isInPanel: true) }
-        }
-    }
-
-    private func perform(_ action: TranscriptAction, isInPanel: Bool) {
-        switch action {
-        case .openURL(let url): LinkOpener.open(url)
-        case .openFile(let path, _): LinkOpener.openFile(at: path)
-        case .openSubagent(let id): app.currentConversation?.subagents.open(id, nested: isInPanel)
+            app.transcriptController.onAction = { app.perform($0, isInPanel: false) }
+            app.subagentTranscriptController.onAction = { app.perform($0, isInPanel: true) }
         }
     }
 

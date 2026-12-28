@@ -93,6 +93,18 @@ enum Automation {
             app.activeSettings.effort = command["effort"].string.map(ReasoningEffort.init(rawValue:))
         case "permission":
             app.activeSettings.permissionMode = command["mode"].string.flatMap(PermissionMode.init(rawValue:)) ?? .ask
+        case "active":
+            // Test instances never really become active.
+            app.setActive(command["value"].bool ?? true)
+        case "file":
+            app.perform(.openFile(path: command["path"].string ?? "", line: command["line"].int), isInPanel: false)
+        case "style":
+            var appearance = app.appearance
+            appearance.textFont = command["font"].string
+            appearance.codeFont = command["code"].string
+            appearance.textSize = command["size"].double ?? 14
+            appearance.spacing = command["spacing"].string.flatMap(Appearance.Spacing.init(rawValue:)) ?? .standard
+            app.appearance = appearance
         case "decide":
             guard let conversation = app.currentConversation, let request = conversation.approvals.first else {
                 return ["error": "nothing to approve"]
@@ -156,6 +168,7 @@ enum Automation {
     private static func state(of app: AppModel) -> JSON {
         let conversation = app.currentConversation
         return [
+            "pid": Int(ProcessInfo.processInfo.processIdentifier),
             "selection": app.selectedKey?.description,
             "provider": app.activeProvider.rawValue,
             "model": app.activeModel?.id ?? app.activeSettings.modelID,
@@ -178,6 +191,7 @@ enum Automation {
             "models": ProviderID.allCases.map { "\($0.rawValue): \(app.catalog.models(of: $0).count) \(app.catalog.errors[$0] ?? "")" },
             "statuses": ProviderID.allCases.map { "\($0.rawValue): \(app.catalog.statuses[$0].map { "\($0)" } ?? "nil")" },
             "limits": ProviderID.allCases.map { "\($0.rawValue): \(app.catalog.limits[$0].map { "\($0.groups)" } ?? "nil")" },
+            "hidden": NSApp.windows.filter { !$0.isVisible }.map { "\($0.identifier?.rawValue ?? "") \($0.title) \($0.frame)" },
             "windows": NSApp.windows.filter(\.isVisible).map { "\($0.windowNumber) \($0.title) \($0.frame)" },
         ]
     }

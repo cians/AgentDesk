@@ -47,6 +47,13 @@ public final class AntigravityProvider: AgentProvider {
         }
     }
 
+    /// The server process to read the conversation with.
+    private func connection(for conversationID: String, in store: AntigravityStore) async throws -> ACPConnection {
+        try await server(store).connection(
+            for: conversationID, lastChange: index.lastChange(of: conversationID, in: store)
+        )
+    }
+
     // MARK: Status and models
 
     public func status() async -> ProviderStatus {
@@ -89,13 +96,17 @@ public final class AntigravityProvider: AgentProvider {
         try await index.sessions()
     }
 
+    public func lastChange(of session: SessionSummary) async -> Date? {
+        index.lastChange(of: session.key.id, in: index.store(of: session.key.id))
+    }
+
     public func history(of session: SessionSummary) async throws -> SessionHistory {
         try await shared(session.key.id) { [self] in
             let conversationID = session.key.id
             let store = index.store(of: conversationID)
             // Closing stops what a sub-conversation is doing, and a caller may name one.
             var replay = try await replay(
-                conversationID, store: store, directory: session.directory,
+                conversationID, store: store, on: connection(for: conversationID, in: store), directory: session.directory,
                 mayClose: index.isRunning(conversationID, in: store) != true
             )
             let matches = recordSubagents(replay.builder, of: conversationID, in: store)
@@ -125,14 +136,17 @@ public final class AntigravityProvider: AgentProvider {
         guard let record = matches[toolCallID] else { return SessionHistory(items: [prompt]) }
 
         return try await shared(id) { [self] in
-            let connection = try await server(store).connection()
+            // While the parent is live its process runs the agent and has the latest state.
+            let live = await server(store).liveConnection(of: parentID)
+            let connection = if let live { live } else {
+                try await self.connection(for: record.conversationID, in: store)
+            }
             await connection.adopt(record.conversationID, parent: parentID)
-            let isParentLive = await connection.liveDirectory(of: parentID) != nil
             // Closing a sub-conversation stops its agent, so only ever close one that is surely idle.
             var replay = try await replay(
-                record.conversationID, store: store,
+                record.conversationID, store: store, on: connection,
                 directory: await connection.liveDirectory(of: parentID) ?? session.directory,
-                mayClose: !record.isRunning && !isParentLive
+                mayClose: !record.isRunning && live == nil
             )
             let matches = recordSubagents(replay.builder, of: record.conversationID, in: store)
             let items = replay.builder.finish(
@@ -170,9 +184,9 @@ public final class AntigravityProvider: AgentProvider {
     }
 
     private func replay(
-        _ conversationID: String, store: AntigravityStore, directory: String?, mayClose: Bool
+        _ conversationID: String, store: AntigravityStore, on connection: ACPConnection, directory: String?,
+        mayClose: Bool
     ) async throws -> (builder: HistoryBuilder, contextUsage: ContextUsage?) {
-        let connection = try await server(store).connection()
         // Loading moves a session to the given directory, so a live one must keep its own.
         let cwd = await connection.liveDirectory(of: conversationID)
             ?? directory.flatMap { Self.isDirectory($0) ? $0 : nil }
@@ -249,7 +263,7 @@ public final class AntigravityProvider: AgentProvider {
                     key: SessionKey(.antigravity, sessionID), title: "", directory: directory, updatedAt: .now
                 ))
             }
-            connection = try await server(store).connection()
+            connection = try await self.connection(for: sessionID, in: store)
             inbox = await connection.attach(sessionID, directory: directory)
             do {
                 result = try await connection.call(

@@ -73,6 +73,8 @@
     const changes = call.fileChanges || [];
     const parts = [];
     if (call.detail) parts.push(h("div", { class: "explanation" }, call.detail));
+    const image = AD.images.ofCall(call);
+    if (image) parts.push(AD.images.thumbnail(image, "thumb large"));
     if (kind === "command") {
       parts.push(textBlock("命令", call.input || call.title || "", "command"));
     } else if (call.input && !changes.length) {
@@ -199,7 +201,7 @@
     for (let start = 0; start < shown.length; start += DIFF_CHUNK) {
       const slice = shown.slice(start, start + DIFF_CHUNK);
       const chunk = h("div", { class: start >= DIFF_LIMIT ? "diff-chunk deferred" : "diff-chunk" }, slice.map(diffRow));
-      if (start >= DIFF_LIMIT) chunk.style.containIntrinsicSize = `auto ${slice.length * 20}px`;
+      if (start >= DIFF_LIMIT) chunk.style.containIntrinsicSize = `auto calc(${slice.length * 20} * var(--px))`;
       lines.append(chunk);
     }
     element.append(h("div", { class: "diff-scroll" }, lines));

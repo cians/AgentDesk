@@ -72,6 +72,45 @@ extension WebViewSuites {
             #expect(try await harness.count("#lightbox[hidden]") == 1)
         }
 
+        @Test func imagesTheAgentMentionsAppearBelowTheAnswer() async throws {
+            let directory = try TemporaryDirectory()
+            for name in ["chart.png", "a b.png", "made.png", "seen.png", "inline.png", "code.png"] { _ = try directory.png(name) }
+            func tool(_ id: String, kind: ToolCall.Kind, name: String, title: String, output: String? = nil) -> TranscriptItem {
+                Make.item(id, .tool(ToolCall(kind: kind, name: name, title: title, output: output, status: .completed)))
+            }
+            let harness = Harness()
+            try await harness.show([
+                Make.user("u", "画图"),
+                tool("t1", kind: .other, name: "image_generation", title: "一只猫", output: "\(directory.path)/made.png"),
+                tool("t2", kind: .read, name: "Read", title: "\(directory.path)/seen.png"),
+                Make.assistant("a", """
+                    见 `chart.png`、[说明](a%20b.png)、`missing.png`、`chart.png`，还有 https://example.com/remote.png。
+
+                    ![内嵌](inline.png)
+
+                    ```
+                    `code.png`
+                    ```
+                    """),
+                Make.turnEnd("e"),
+            ], directory: directory.path)
+            let names = "return [...document.querySelectorAll('.gallery .thumb')].map(e => e.title)"
+            try await harness.wait("the missing one to go") {
+                try await harness.js(names, as: [String].self) == ["made.png", "chart.png", "a b.png"]
+            }
+
+            // The enlarged view goes through every image of the page and leads to the side panel.
+            try await harness.click(".gallery .thumb", index: 2)
+            #expect(try await harness.texts(".lightbox-name") == ["a b.png"])
+            try await harness.run("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft'}))")
+            #expect(try await harness.texts(".lightbox-name") == ["chart.png"])
+            try await harness.click(".lightbox-name")
+            try await harness.wait("the file") {
+                harness.actions == [.openFile(path: "\(directory.path)/chart.png", line: nil)]
+            }
+            #expect(try await harness.count("#lightbox[hidden]") == 1)
+        }
+
         @Test func selectAllSelectsTheTranscript() async throws {
             let harness = Harness()
             try await harness.show([Make.user("u", "问题"), Make.assistant("a", "答案")])

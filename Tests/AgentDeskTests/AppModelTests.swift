@@ -77,10 +77,62 @@ struct AppModelTests {
         let conversation = await app.open(first)
         _ = await app.open(second)
         app.claude.history = { SessionHistory(items: [.answer("from the terminal")]) }
-        _ = await app.list("first", of: app.claude, updatedAt: .now + 60)
+        app.claude.changed = .now
         #expect(conversation.texts.isEmpty)
+        // The list of sessions has not been read again.
         app.model.open(first)
         await eventually { conversation.texts == ["from the terminal"] }
+    }
+
+    @Test func returningToTheAppShowsWhatAnotherOneAdded() async {
+        let conversation = await app.open(await app.list("first", of: app.codex))
+        app.model.setActive(false)
+        app.codex.history = { SessionHistory(items: [.answer("from the Codex app")]) }
+        app.codex.changed = .now
+        app.model.setActive(true)
+        await eventually { conversation.texts == ["from the Codex app"] }
+        #expect(app.codex.historyCount == 2)
+    }
+
+    @Test func unchangedSessionsAreLeftAlone() async {
+        let first = await app.list("first", of: app.claude)
+        _ = await app.open(first)
+        _ = await app.open(await app.list("second", of: app.claude))
+        app.model.open(first)
+        app.model.setActive(false)
+        app.model.setActive(true)
+        await settle()
+        #expect(app.claude.historyCount == 2)
+    }
+
+    /// Codex lets only one program at a time continue a session.
+    @Test func leavingTheAppUnlocksIdleSessions() async {
+        let codex = app.startSession("one", with: .codex)
+        await eventually { app.codex.live.first?.sent == ["one"] }
+        app.model.setActive(false)
+        await settle()
+        #expect(!app.codex.live[0].isClosed)
+        app.codex.live[0].finishTurn()
+        await eventually { app.codex.live[0].isClosed }
+        app.model.setActive(true)
+        codex.submit(UserInput(text: "two"))
+        await eventually { app.codex.live.count == 2 && app.codex.live[1].sent == ["two"] }
+        app.codex.live[1].finishTurn()
+        await eventually { !codex.isRunning }
+        await settle()
+        #expect(!app.codex.live[1].isClosed)
+        app.model.setActive(false)
+        await eventually { app.codex.live[1].isClosed }
+    }
+
+    @Test func leavingTheAppKeepsSessionsThatLockNobodyOut() async {
+        let conversation = app.startSession("one")
+        await eventually { app.claude.live.first?.sent == ["one"] }
+        app.claude.live[0].finishTurn()
+        await eventually { !conversation.isRunning }
+        app.model.setActive(false)
+        await settle()
+        #expect(!app.claude.live[0].isClosed)
     }
 
     @Test func onlyIdleSessionsAreDisconnected() async {
@@ -107,6 +159,30 @@ struct AppModelTests {
         #expect(app.claude.live[0].interruptCount == 1)
         #expect(app.model.currentConversation == nil)
         #expect(app.model.busyCount == 0)
+    }
+
+    // MARK: Settings
+
+    @Test func newSessionsStartWithTheDefaultPermissions() async {
+        #expect(app.model.newSessionSettings.permissionMode == .auto)
+        app.model.newSessionSettings.permissionMode = .fullAccess
+        let conversation = app.startSession("hello")
+        #expect(conversation.settings.permissionMode == .fullAccess)
+        #expect(app.model.newSessionSettings.permissionMode == .auto)
+        app.model.defaultPermissionMode = .ask
+        #expect(app.model.newSessionSettings.permissionMode == .ask)
+        let opened = await app.open(await app.list("other", of: app.codex))
+        #expect(opened.settings.permissionMode == .ask)
+    }
+
+    @Test func textSizeStaysReadable() {
+        app.model.changeTextSize(by: 1)
+        #expect(app.model.appearance.textSize == 15)
+        #expect(app.model.transcriptController.style.textSize == 15)
+        for _ in 0..<20 { app.model.changeTextSize(by: -1) }
+        #expect(app.model.appearance.textSize == 11)
+        app.model.changeTextSize(by: nil)
+        #expect(app.model.appearance.textSize == 14)
     }
 
     // MARK: Executable paths

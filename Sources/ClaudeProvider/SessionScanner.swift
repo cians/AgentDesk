@@ -79,6 +79,15 @@ enum SessionScanner {
         return (tail.customTitle ?? tail.aiTitle)?.asSessionTitle()
     }
 
+    /// The time of the newest message. The file's own date also moves with bookkeeping records.
+    static func lastMessageDate(of url: URL) -> Date? {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let size = (try? file.seekToEnd()).map({ Int($0) }) else { return nil }
+        return readTail(file, size: size, length: chunkSize).updatedAt
+            ?? (size > chunkSize ? readTail(file, size: size, length: extendedSize).updatedAt : nil)
+    }
+
     private static func readTail(_ file: FileHandle, size: Int, length: Int) -> Tail {
         let offset = max(0, size - length)
         try? file.seek(toOffset: UInt64(offset))

@@ -10,6 +10,7 @@ struct PromptEditor: NSViewRepresentable {
 
     @Binding var text: String
     var placeholder: String
+    var font = NSFont.systemFont(ofSize: 14)
     var maximumHeight: CGFloat = 260
     /// Changing the value moves the keyboard focus here.
     var focusToken: AnyHashable?
@@ -18,14 +19,13 @@ struct PromptEditor: NSViewRepresentable {
     var onPasteImage: (NSImage) -> Void
     var onPasteFiles: ([URL]) -> Void
 
-    static let font = NSFont.systemFont(ofSize: 14)
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let textView = PromptTextView(usingTextLayoutManager: true)
         textView.delegate = context.coordinator
-        textView.font = Self.font
+        textView.font = font
         textView.textColor = .labelColor
         textView.drawsBackground = false
         textView.isRichText = false
@@ -54,6 +54,10 @@ struct PromptEditor: NSViewRepresentable {
         guard let textView = scrollView.documentView as? PromptTextView else { return }
         context.coordinator.parent = self
         textView.placeholder = placeholder
+        if textView.font != font {
+            textView.font = font
+            textView.needsDisplay = true
+        }
         textView.onPasteImage = onPasteImage
         textView.onPasteFiles = onPasteFiles
         // Replacing the text during composition would abort the input method.
@@ -116,9 +120,10 @@ private final class PromptTextView: NSTextView {
     var onPasteFiles: (([URL]) -> Void)?
 
     func height(forWidth width: CGFloat) -> CGFloat {
-        let storage = NSTextStorage(string: string.isEmpty ? " " : string, attributes: [.font: PromptEditor.font])
+        let font = font ?? .systemFont(ofSize: 14)
+        let storage = NSTextStorage(string: string.isEmpty ? " " : string, attributes: [.font: font])
         // A trailing newline needs a visible last line.
-        if string.hasSuffix("\n") { storage.append(NSAttributedString(string: " ", attributes: [.font: PromptEditor.font])) }
+        if string.hasSuffix("\n") { storage.append(NSAttributedString(string: " ", attributes: [.font: font])) }
         let bounds = storage.boundingRect(
             with: NSSize(width: width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
@@ -131,7 +136,7 @@ private final class PromptTextView: NSTextView {
         guard string.isEmpty, !hasMarkedText() else { return }
         placeholder.draw(
             at: NSPoint(x: 0, y: textContainerInset.height),
-            withAttributes: [.font: PromptEditor.font, .foregroundColor: NSColor.placeholderTextColor]
+            withAttributes: [.font: font ?? .systemFont(ofSize: 14), .foregroundColor: NSColor.placeholderTextColor]
         )
     }
 

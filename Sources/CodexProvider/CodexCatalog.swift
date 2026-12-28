@@ -86,7 +86,13 @@ enum CodexCatalog {
 
     /// The error of a rejected request.
     static func requestError(_ error: RPCError) -> AgentError {
-        agentError(info: error.data["codexErrorInfo"], message: error.message)
+        if error.message.contains("already has an active writer") {
+            return .requestFailed(
+                "这个会话正在 Codex 的其他窗口或终端里打开，Codex 不允许两边同时继续。"
+                    + "请在那边关闭它（或退出 Codex），再回来重新发送。"
+            )
+        }
+        return agentError(info: error.data["codexErrorInfo"], message: error.message)
     }
 
     private static func agentError(info: JSON, message: String) -> AgentError {

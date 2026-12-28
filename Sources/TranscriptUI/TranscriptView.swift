@@ -22,6 +22,19 @@ public struct TranscriptView: View {
     }
 }
 
+/// A text file shown by a `DocumentController`.
+public struct DocumentTextView: View {
+    private let controller: DocumentController
+
+    public init(controller: DocumentController) {
+        self.controller = controller
+    }
+
+    public var body: some View {
+        WebViewHost(webView: controller.webView)
+    }
+}
+
 /// Lends the controller's single web view to whichever container SwiftUI currently shows.
 private struct WebViewHost: NSViewRepresentable {
     let webView: WKWebView

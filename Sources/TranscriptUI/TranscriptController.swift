@@ -7,8 +7,12 @@ import WebKit
 /// The controller holds the authoritative copy of what is shown, so the page can be (re)built from
 /// it at any time: before it has finished loading, and after its web process died.
 @MainActor
-public final class TranscriptController {
+public final class TranscriptController: PageOwner {
     public var onAction: ((TranscriptAction) -> Void)?
+
+    public var style = TranscriptStyle() {
+        didSet { if style != oldValue, isReady { sendStyle() } }
+    }
 
     let webView: TranscriptWebView
     /// Where "copy" puts text; tests substitute their own.
@@ -30,7 +34,7 @@ public final class TranscriptController {
     private var lastFlush = ContinuousClock.now - .seconds(1)
     private var readyWaiters: [CheckedContinuation<Void, Never>] = []
     private var loadFailed = false
-    private let bridge = PageBridge()
+    private let bridge = PageBridge(page: ResourceScheme.indexURL)
     private let webRoot: URL?
 
     public convenience init() {
@@ -125,6 +129,7 @@ public final class TranscriptController {
 
     func pageBecameReady() {
         isReady = true
+        sendStyle()
         sendSnapshot()
         resumeWaiters()
     }
@@ -172,6 +177,10 @@ public final class TranscriptController {
         self.workingDirectory = workingDirectory
         self.runningSince = runningSince
         sendSnapshot()
+    }
+
+    private func sendStyle() {
+        send("window.transcript.setStyle(payload)", style)
     }
 
     private func sendSnapshot() {

@@ -138,6 +138,30 @@ struct ConversationTests {
         #expect(conversation.texts == ["from elsewhere", "two"])
     }
 
+    @Test func messageFollowsWhatWasAddedElsewhere() async {
+        let (conversation, first) = await running()
+        first.finishTurn()
+        await eventually { !conversation.isRunning }
+        provider.history = { SessionHistory(items: [.answer("from elsewhere")]) }
+        provider.changed = .now + 60
+        conversation.submit(UserInput(text: "two"))
+        await eventually { provider.live.count == 2 && provider.live[1].sent == ["two"] }
+        #expect(first.isClosed)
+        #expect(conversation.texts == ["from elsewhere", "two"])
+        #expect(conversation.isRunning)
+    }
+
+    @Test func messageOfASessionLockedElsewhereIsGivenBack() async {
+        let conversation = existing()
+        await conversation.loadHistory()
+        provider.startGate.close()
+        conversation.submit(UserInput(text: "hello"))
+        await eventually { provider.startGate.waiterCount == 1 }
+        provider.startGate.fail(.requestFailed("open elsewhere"))
+        await eventually { !conversation.isRunning }
+        #expect(conversation.draft.text == "hello")
+    }
+
     @Test func unreadableHistoryReturnsTheMessageAndIsReadAgainOnTheNextOne() async {
         provider.history = { throw AgentError.requestFailed("kaputt") }
         let conversation = existing()

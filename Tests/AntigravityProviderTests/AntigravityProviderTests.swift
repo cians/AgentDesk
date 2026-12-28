@@ -434,6 +434,46 @@ private let recordedID = "9903f99a-8676-41b8-91d5-45726c381de1"
         await session.close()
     }
 
+    /// `agy` keeps what it has read for ever and would overwrite what others added meanwhile.
+    @Test func conversationContinuedElsewhereNeedsANewProcess() async throws {
+        let gemini = try GeminiDirectory()
+        try gemini.createSummaries(store: .desktop)
+        try gemini.addSummary("desk", to: .desktop)
+        let agy = FakeAgy()
+        let provider = agy.provider(gemini)
+        let summary = SessionSummary(key: SessionKey(.antigravity, "desk"), title: "t", updatedAt: .now)
+        let configuration = SessionConfiguration(
+            directory: gemini.workspace, resuming: "desk", settings: TurnSettings()
+        )
+        let before = try #require(await provider.lastChange(of: summary))
+        _ = try await provider.history(of: summary)
+        let other = try await provider.startSession(
+            SessionConfiguration(directory: gemini.workspace, settings: TurnSettings())
+        )
+        #expect(agy.starts.count == 2)
+
+        try gemini.execute(
+            "UPDATE conversation_summaries SET last_modified_time = '2026-12-21 10:00:00+00:00'", store: .desktop
+        )
+        #expect(try #require(await provider.lastChange(of: summary)) > before)
+        _ = try await provider.history(of: summary)
+        #expect(agy.starts.count == 3)
+        #expect(try agy.transport(0).wasTerminated)
+
+        // Nothing happened since, so the process may continue; afterwards its copy is its own.
+        let session = try await provider.startSession(configuration)
+        #expect(agy.starts.count == 3)
+        _ = try await provider.history(of: summary)
+        #expect(agy.starts.count == 3)
+        await session.close()
+        _ = try await provider.history(of: summary)
+        #expect(agy.starts.count == 4)
+        // The CLI's server is not concerned.
+        #expect(try !agy.transport(1).wasTerminated)
+        await other.close()
+        await provider.shutdown()
+    }
+
     @Test func historyOfALiveSessionLeavesItOpen() async throws {
         let gemini = try GeminiDirectory()
         let agy = FakeAgy(responder: FakeAgy.standardResponder { id, transport in

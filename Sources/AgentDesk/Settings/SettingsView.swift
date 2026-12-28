@@ -2,7 +2,7 @@ import AgentCore
 import SwiftUI
 
 enum SettingsTab: String {
-    case general, clients, api
+    case general, appearance, clients, api
     static let storageKey = "settingsTab"
 }
 
@@ -12,6 +12,7 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("通用", systemImage: "gearshape", value: SettingsTab.general.rawValue) { GeneralSettings() }
+            Tab("外观", systemImage: "paintbrush", value: SettingsTab.appearance.rawValue) { AppearanceSettings() }
             Tab("客户端", systemImage: "terminal", value: SettingsTab.clients.rawValue) { ClientSettings() }
             Tab("第三方 API", systemImage: "network", value: SettingsTab.api.rawValue) { APISettings() }
         }
@@ -25,6 +26,14 @@ private struct GeneralSettings: View {
     var body: some View {
         @Bindable var app = app
         Form {
+            Section {
+                Picker(selection: $app.defaultPermissionMode) {
+                    ForEach(PermissionMode.allCases) { Text($0.displayName).tag($0) }
+                } label: {
+                    Text("默认权限")
+                    Text("\(app.defaultPermissionMode.detail)。用于新会话，以及第一次在这里继续的会话。")
+                }
+            }
             Section {
                 Toggle(isOn: $app.showsAutomatedSessions) {
                     Text("显示自动化会话")

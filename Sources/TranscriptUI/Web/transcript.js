@@ -11,7 +11,6 @@
   const working = document.getElementById("working");
   const elapsed = document.getElementById("elapsed");
   const jump = document.getElementById("jump");
-  const lightbox = document.getElementById("lightbox");
   const page = document.documentElement;
 
   let items = [];
@@ -290,52 +289,20 @@
     updateJump();
   }
 
-  function copy(button) {
-    const text = button.hasAttribute("data-copy-code")
-      ? button.closest(".code-block").querySelector("code").textContent
-      : button.adCopy;
-    if (typeof text !== "string") return;
-    AD.post({ type: "copy", text });
-    button.classList.add("copied");
-    clearTimeout(button.adTimer);
-    button.adTimer = setTimeout(() => button.classList.remove("copied"), 1500);
-  }
-
-  function enlarge(image) {
-    lightbox.firstElementChild.src = image.src;
-    lightbox.firstElementChild.alt = image.alt;
-    lightbox.hidden = false;
-  }
-
-  function closeLightbox() {
-    lightbox.hidden = true;
-    lightbox.firstElementChild.removeAttribute("src");
-  }
-
   document.addEventListener("click", (event) => {
     const target = event.target;
-    if (target.closest("#lightbox")) return closeLightbox();
+    if (AD.images.click(event)) return;
     const agent = target.closest("[data-agent]");
     if (agent) return AD.post({ type: "openSubagent", id: agent.dataset.agent });
-    const link = target.closest("[data-kind]");
-    if (link) {
-      event.preventDefault();
-      if (link.dataset.kind === "url") AD.post({ type: "openURL", url: link.dataset.target });
-      else AD.post({ type: "openFile", path: link.dataset.target, line: Number(link.dataset.line) || null });
-      return;
-    }
+    if (AD.openLink(event)) return;
     const button = target.closest("button");
-    if (button?.hasAttribute("data-copy") || button?.hasAttribute("data-copy-code")) copy(button);
+    if (button?.hasAttribute("data-copy") || button?.hasAttribute("data-copy-code")) AD.copy(button);
     else if (button?.hasAttribute("data-toggle")) toggle(button);
-    else if (button?.classList.contains("thumb")) enlarge(button.firstElementChild);
-    else if (target.matches("img.md-image")) enlarge(target);
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !lightbox.hidden) {
-      closeLightbox();
-      event.preventDefault();
-    } else if ((event.key === "Enter" || event.key === " ") && event.target.matches?.("a[role=link], code[role=link]")) {
+    if (AD.images.key(event)) return;
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches?.("a[role=link], code[role=link]")) {
       event.target.click();
       event.preventDefault();
     }
@@ -357,7 +324,7 @@
     state.generation = payload.generation;
     state.cwd = payload.workingDirectory || null;
     state.home = payload.home || null;
-    closeLightbox();
+    AD.images.close();
     container.replaceChildren();
     sections = new Map();
     items = [];
@@ -406,6 +373,13 @@
   window.transcript = {
     show,
     update,
+    setStyle(json) {
+      const anchor = stick ? null : captureAnchor();
+      AD.setStyle(json);
+      measure([container]);
+      if (stick) follow();
+      else restoreAnchor(anchor);
+    },
     scrollToBottom() {
       render();
       stick = true;

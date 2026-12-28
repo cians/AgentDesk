@@ -13,6 +13,8 @@ final class StubProvider: AgentProvider {
     nonisolated let id: ProviderID
     var summaries: [SessionSummary] = []
     var history: () async throws -> SessionHistory = { SessionHistory(items: []) }
+    /// When somebody else last wrote to any of the sessions.
+    var changed: Date? = .distantPast
     /// Holds `startSession` back while closed.
     let startGate = Gate()
     /// Holds `StubSession.send` back while closed.
@@ -30,6 +32,9 @@ final class StubProvider: AgentProvider {
     func sessions() async throws -> [SessionSummary] { summaries }
     func usageLimits() async throws -> UsageLimits? { nil }
     func shutdown() async { shutdownCount += 1 }
+
+    func lastChange(of session: SessionSummary) async -> Date? { changed }
+    nonisolated var locksOpenSessions: Bool { id == .codex }
 
     func history(of session: SessionSummary) async throws -> SessionHistory {
         historyCount += 1

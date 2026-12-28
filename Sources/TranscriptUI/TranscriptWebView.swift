@@ -44,10 +44,22 @@ final class TranscriptWebView: WKWebView {
     }
 }
 
+/// What a page tells the object that feeds it.
+@MainActor
+protocol PageOwner: AnyObject {
+    var isReady: Bool { get }
+    func receive(_ message: PageMessage)
+    func pageFailed()
+    func pageTerminated()
+}
+
 /// Receives the page's messages and navigation requests. Separate from the controller because
 /// WebKit retains message handlers.
 final class PageBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
-    weak var controller: TranscriptController?
+    weak var controller: (any PageOwner)?
+    private let page: URL
+
+    init(page: URL) { self.page = page }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,
@@ -62,7 +74,7 @@ final class PageBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, 
         decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
     ) {
         // The only navigation ever allowed is the app loading its own page.
-        let isOwnPage = action.request.url == ResourceScheme.indexURL
+        let isOwnPage = action.request.url == page
             && action.targetFrame?.isMainFrame == true
             && action.navigationType == .other
         decisionHandler(isOwnPage ? .allow : .cancel)

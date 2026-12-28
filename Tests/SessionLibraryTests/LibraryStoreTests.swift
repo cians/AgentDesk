@@ -243,4 +243,14 @@ private func waitUntil(_ condition: () -> Bool) async throws {
         await store.flush()
         #expect(await LibraryStore(file: file).load() == sampleState())
     }
+
+    @Test func appearanceSurvivesValuesItDoesNotKnow() throws {
+        let json = #"{"sessions":{},"projects":{},"executablePaths":{},"appearance":{"textFont":"Songti SC","textSize":99,"spacing":"huge"}}"#
+        let state = try JSONDecoder().decode(LibraryState.self, from: Data(json.utf8))
+        #expect(state.appearance.textFont == "Songti SC")
+        #expect(state.appearance.textSize == 20)
+        #expect(state.appearance.spacing == .standard)
+        #expect(state.defaultPermissionMode == .auto)
+        #expect(try JSONDecoder().decode(LibraryState.self, from: JSONEncoder().encode(state)) == state)
+    }
 }

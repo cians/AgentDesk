@@ -456,4 +456,32 @@ import Testing
 private final class Counter: Sendable {
     private let value = Mutex(0)
     func next() -> Int { value.withLock { $0 += 1; return $0 } }
+
+    @Test func resumingWaitsForAThreadThatIsStillClosing() async throws {
+        let attempts = Mutex(0)
+        let codex = FakeCodex(["thread/resume": { params in
+            let attempt = attempts.withLock { $0 += 1; return $0 }
+            if attempt == 1 {
+                return ["error": ["code": -32600, "message": "thread t is closing; retry thread/resume"] as JSON]
+            }
+            return ["thread": ["id": params["threadId"]] as JSON]
+        }])
+        let session = try await codex.provider().startSession(
+            SessionConfiguration(directory: "/tmp", resuming: "t", settings: TurnSettings())
+        )
+        #expect(session.key.id == "t")
+        #expect(attempts.withLock { $0 } == 2)
+    }
+
+    @Test func threadOpenElsewhereIsExplained() async throws {
+        let codex = FakeCodex(["thread/resume": { _ in
+            ["error": ["code": -32600, "message": "thread t already has an active writer"] as JSON]
+        }])
+        let error = await #expect(throws: AgentError.self) {
+            _ = try await codex.provider().startSession(
+                SessionConfiguration(directory: "/tmp", resuming: "t", settings: TurnSettings())
+            )
+        }
+        #expect(error?.localizedDescription.contains("其他窗口或终端") == true)
+    }
 }

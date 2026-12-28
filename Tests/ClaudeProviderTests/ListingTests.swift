@@ -37,6 +37,8 @@ struct ListingTests {
         #expect(!custom.isAutomated)
         #expect(custom.updatedAt.timeIntervalSince(custom.createdAt!) == 7)
         #expect(sessions.first?.key.id == "custom")
+        // The titles written after the reply do not count.
+        #expect(await harness.provider.lastChange(of: custom) == custom.updatedAt)
     }
 
     @Test func filtersAndFlags() async throws {
