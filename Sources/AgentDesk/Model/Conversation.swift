@@ -22,8 +22,20 @@ final class Conversation: Identifiable {
     private(set) var runningSince: Date?
     private(set) var approvals: [ApprovalRequest] = []
     private(set) var contextUsage: ContextUsage?
+    /// The agent's to-do list since the user's last message, until everything on it is done and the
+    /// turn is over.
+    private(set) var plan: Plan?
     /// Messages that have to wait for the running turn or the history; delivered one by one.
     private(set) var queue: [UserInput] = []
+    /// Messages handed to the running turn that it has not taken in yet.
+    private(set) var steers: [Steer] = []
+
+    struct Steer: Identifiable {
+        /// Clients that want a UUID get it in lower case.
+        let id = UUID().uuidString.lowercased()
+        let input: UserInput
+    }
+
     var settings: TurnSettings
     var draft = Draft()
     let subagents = SubagentPanel()
@@ -61,10 +73,10 @@ final class Conversation: Identifiable {
     @ObservationIgnored private var nextAgent: (any AgentProvider)?
     @ObservationIgnored fileprivate var transcript = TranscriptBuffer()
     @ObservationIgnored private weak var view: TranscriptController?
-    @ObservationIgnored private var session: (any AgentSession)?
+    private var session: (any AgentSession)?
     @ObservationIgnored private var turnTask: Task<Void, Never>?
     /// Stop was pressed; the client may not know the turn yet, so it is told again once it does.
-    @ObservationIgnored private var isStopRequested = false
+    private var isStopRequested = false
     @ObservationIgnored private var isClosed = false
     /// The first message, kept until the session exists so that it can be given back.
     @ObservationIgnored private var firstInput: UserInput?
@@ -131,7 +143,19 @@ final class Conversation: Identifiable {
         transcript = TranscriptBuffer(history.items)
         history.items.forEach { subagents.register(from: $0) }
         contextUsage = history.contextUsage
+        plan = Self.openPlan(in: history.items)
         upToDate = change
+    }
+
+    private static func openPlan(in items: [TranscriptItem]) -> Plan? {
+        for item in items.reversed() {
+            switch item.content {
+            case .plan(let plan): return plan.isCompleted ? nil : plan
+            case .user: return nil
+            default: continue
+            }
+        }
+        return nil
     }
 
     /// The date of messages added by another front end since the history was read or a turn ended here.
@@ -171,6 +195,7 @@ final class Conversation: Identifiable {
         session = nil
         await outdated?.close()
         try await readHistory(of: summary)
+        plan = nil
         transcript.upsert(message)
         showTranscript()
     }
@@ -215,6 +240,41 @@ final class Conversation: Identifiable {
         if case .failed = phase { Task { await loadHistory() } }
     }
 
+    var canSteer: Bool { isRunning && isConnected && !isStopRequested }
+
+    /// Gives the message to the running turn instead of letting it wait for the end.
+    func steer(_ input: UserInput) {
+        guard canSteer, let session else { return submit(input) }
+        let steer = Steer(input: input)
+        steers.append(steer)
+        Task {
+            do {
+                try await session.steer(input, id: steer.id)
+            } catch {
+                // The turn is over, or not far enough yet. When its end has been handled already,
+                // the message has moved on as well.
+                guard let index = steers.firstIndex(where: { $0.id == steer.id }) else { return }
+                steers.remove(at: index)
+                queue.insert(input, at: 0)
+                startNextInQueue()
+            }
+        }
+    }
+
+    func steerFromQueue(at index: Int) {
+        guard canSteer, queue.indices.contains(index) else { return }
+        steer(queue.remove(at: index))
+    }
+
+    private func steered(_ id: String) {
+        guard let index = steers.firstIndex(where: { $0.id == id }) else { return }
+        let input = steers.remove(at: index).input
+        add(TranscriptItem(
+            id: "user:\(id)", timestamp: .now,
+            content: .user(UserMessage(text: input.text, attachments: input.attachments))
+        ))
+    }
+
     private func startNextInQueue() {
         if !isRunning, !queue.isEmpty { start(queue.removeFirst()) }
     }
@@ -228,7 +288,7 @@ final class Conversation: Identifiable {
     /// Everything written here that no client has received.
     var unsent: Draft {
         var unsent = draft
-        unsent.prepend([firstInput].compactMap(\.self) + queue)
+        unsent.prepend([firstInput].compactMap(\.self) + steers.map(\.input) + queue)
         return unsent
     }
 
@@ -245,6 +305,7 @@ final class Conversation: Identifiable {
             content: .user(UserMessage(text: input.text, attachments: input.attachments))
         )
         add(message)
+        plan = nil
         isStopRequested = false
         if key == nil { firstInput = input }
         beginTurn(at: now)
@@ -303,6 +364,7 @@ final class Conversation: Identifiable {
         guard runningSince != nil else { return }
         if let error = result.error, !hasErrorNoticeInCurrentTurn { addNotice(.error, error.localizedDescription) }
         runningSince = nil
+        if plan?.isCompleted == true { plan = nil }
         lastActivity = .now
         // The client may still be storing the turn, or a title for it. Without a session nothing was
         // added here, and whoever has the session open instead may be adding something right now.
@@ -312,6 +374,9 @@ final class Conversation: Identifiable {
         view?.setRunning(since: nil)
         onChange?(.turnFinished(result))
         adoptNextAgentIfIdle()
+        let missed = steers.map(\.input)
+        steers.removeAll()
+        if result.status == .interrupted { draft.prepend(missed) } else { queue = missed + queue }
         // Stopping empties the queue, so whatever is in it after an interruption was meant to follow.
         if result.status == .failed { returnQueueToDraft() } else { startNextInQueue() }
         unlockIfAway()
@@ -374,6 +439,7 @@ final class Conversation: Identifiable {
     func close() async {
         isClosed = true
         queue.removeAll()
+        steers.removeAll()
         turnTask?.cancel()
         guard let session else { return }
         self.session = nil
@@ -436,10 +502,13 @@ final class Conversation: Identifiable {
         switch event {
         case .item(let item):
             add(item)
+            if case .plan(let plan) = item.content { self.plan = plan }
             trackSubagents(in: item)
         case .textDelta(let itemID, let delta):
             transcript.append(delta, to: itemID)
             view?.append(delta, to: itemID)
+        case .steered(let id):
+            steered(id)
         case .approvalRequested(let request):
             if let index = approvals.firstIndex(where: { $0.id == request.id }) {
                 approvals[index] = request

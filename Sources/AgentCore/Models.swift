@@ -193,6 +193,8 @@ public struct SessionSummary: Identifiable, Codable, Sendable, Hashable {
     public var origin: String?
     /// Headless runs (scripts, SDK jobs, temp-directory evaluations). Hidden by default.
     public var isAutomated: Bool
+    /// The client keeps `directory` as a project of its own, so it is one even inside another project.
+    public var isInOwnProject: Bool
 
     public var id: SessionKey { key }
 
@@ -205,7 +207,8 @@ public struct SessionSummary: Identifiable, Codable, Sendable, Hashable {
         modelID: String? = nil,
         effort: ReasoningEffort? = nil,
         origin: String? = nil,
-        isAutomated: Bool = false
+        isAutomated: Bool = false,
+        isInOwnProject: Bool = false
     ) {
         self.key = key
         self.title = title
@@ -216,5 +219,6 @@ public struct SessionSummary: Identifiable, Codable, Sendable, Hashable {
         self.effort = effort
         self.origin = origin
         self.isAutomated = isAutomated
+        self.isInOwnProject = isInOwnProject
     }
 }

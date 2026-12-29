@@ -39,6 +39,9 @@ the queue and the live session. `Tests/AgentDeskTests` pins the rules down:
   conversation is *pending*; if it never comes into being, the text returns to the new-session page.
 - Messages wait in the queue while a turn runs or the history loads. Text that will not be sent
   after all (stop, failure) goes back to the composer. Nothing the user wrote is ever dropped.
+- `steer` gives a message to the running turn instead (⇥, or 引导 on a queued message).
+  It enters the transcript when the session reports `.steered`. If the turn ends without it, it is
+  sent next, or returned to the composer after a stop or a failure.
 - Other front ends may continue a session at any time. `AgentProvider.lastChange` tells when it was
   last written to; `Conversation` compares that when the user returns to the session or to the app,
   and before every message, and rereads the history if somebody else was faster. Nothing is polled.
@@ -47,6 +50,8 @@ the queue and the live session. `Tests/AgentDeskTests` pins the rules down:
 - *Busy* means a running turn, an open approval or a working background agent. Only idle sessions
   are disconnected (all but the three most recent), reloaded after changes made elsewhere, or moved
   to a new provider instance when the user changes the executable path.
+- `Conversation.plan` is the to-do list shown above the composer: the latest since the user's last
+  message, until the turn is over with every step done.
 - Events count only while their session is the conversation's current one.
 
 ## The side panel
@@ -90,7 +95,14 @@ UI, and the other way round.
 locations (`~/Documents/Codex/<date>/…`, Claude's `scratch-workspaces`, temp directories, the home
 directory) have no project. Sub-directories of a Git repository belong to the repository.
 `SidebarContent` also folds sub-directories of a project without Git into that project; directories
-that hold repositories (`~/Projects`) do not count as projects around them.
+that hold repositories (`~/Projects`) do not count as projects around them. A directory that a client
+itself keeps as a project (`SessionSummary.isInOwnProject`, so far only Antigravity) stays one in
+either case, and takes in the sessions of all clients below it.
+
+The row below the search field narrows the list to one client (`LibraryState.sidebarProvider`; the
+provider counts, not the model) and switches to a single list by latest activity
+(`sortsSidebarByActivity`, `SidebarContent.recent`). Pinned sessions stay on top either way. Starting
+a session with another client clears the filter, so that the new session is visible.
 
 Headless runs (`claude -p` jobs, evaluations in temp directories) are flagged `isAutomated` and
 hidden unless the user asks for them.

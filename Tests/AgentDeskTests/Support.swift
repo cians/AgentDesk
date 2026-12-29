@@ -70,6 +70,15 @@ final class StubSession: AgentSession {
         sent.append(input.text)
     }
 
+    /// IDs of the messages given to `steer`, by text.
+    private(set) var steers: [String: String] = [:]
+    var refusesSteers = false
+
+    func steer(_ input: UserInput, id: String) async throws {
+        if refusesSteers { throw AgentError.requestFailed("no turn") }
+        steers[input.text] = id
+    }
+
     func interrupt() async { interruptCount += 1 }
     func respond(to requestID: String, with decision: ApprovalDecision) async {}
     func contextUsage() async -> ContextUsage? { nil }

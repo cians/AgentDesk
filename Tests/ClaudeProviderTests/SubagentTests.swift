@@ -203,6 +203,32 @@ struct SubagentTests {
         #expect(items.turnStatuses == [.completed])
     }
 
+    @Test func foldedMessagesOfTheUserAreShown() {
+        func queued(_ uuid: String, _ prompt: String, _ fields: JSON) -> JSON {
+            let attachment = fields.setting("type", to: "queued_command").setting("commandMode", to: "prompt")
+                .setting("prompt", to: prompt)
+            return ["type": "attachment", "uuid": uuid, "attachment": attachment]
+        }
+        let records = [
+            Record.prompt("1", "开始"), Record.reply("2", message: "m", text: "第一步"),
+            queued("3", "插话", ["origin": ["kind": "human"] as JSON]),
+            queued("4", "别的会话", ["origin": ["kind": "peer"] as JSON, "isMeta": true]),
+            Record.reply("5", message: "n", text: "第二步"),
+        ]
+        let items = HistoryParser.parse(
+            Data(records.map { $0.text + "\n" }.joined().utf8), windows: ContextWindows()
+        ).items
+        let texts = items.compactMap { item -> String? in
+            switch item.content {
+            case .user(let message): message.text
+            case .assistant(let message): message.text
+            default: nil
+            }
+        }
+        #expect(texts == ["开始", "第一步", "插话", "第二步"])
+        #expect(items.turnStatuses == [.completed])
+    }
+
     @Test func reportsAreUnwrapped() {
         let wrapped = "[Subagent hand-back] Not a user message. The report follows:\n  第一行\n    缩进\n"
             + "agentId: abc (use SendMessage)\n<usage>total_tokens: 1</usage>"

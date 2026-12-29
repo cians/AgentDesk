@@ -20,6 +20,8 @@ actor ClaudeSession: AgentSession {
         var messageID: String?
         /// The CLI has echoed the message, so it is part of whatever is running now.
         var isTakenUp = false
+        /// The `uuid`s of messages sent while it runs that the CLI has not taken up yet.
+        var steers: [String] = []
         var isInterrupted = false
         var interruptTimer: Task<Void, any Error>?
     }
@@ -109,8 +111,23 @@ actor ClaudeSession: AgentSession {
         connection.send(message)
     }
 
+    /// The CLI puts the message into its queue. It joins the turn with the next request to the model,
+    /// or gets a turn of its own right after, which then counts as part of this one.
+    func steer(_ input: UserInput, id: String) async throws {
+        guard !isDead, let turn, !turn.isInterrupted else {
+            throw AgentError.requestFailed("当前没有可以引导的任务。")
+        }
+        let message = try UserContent.message(for: input, uuid: id)
+        self.turn?.steers.append(id)
+        connection.send(message)
+    }
+
     func interrupt() async {
         guard let number = turn?.number, turn?.isInterrupted == false else { return }
+        // Otherwise the CLI would go on with them after the interrupted turn.
+        for id in turn?.steers ?? [] {
+            connection.post(["subtype": "cancel_async_message", "message_uuid": id])
+        }
         turn?.isInterrupted = true
         turn?.interruptTimer = Task { [weak self, interruptTimeout] in
             try await Task.sleep(for: interruptTimeout)
@@ -191,6 +208,7 @@ actor ClaudeSession: AgentSession {
         if message["isReplay"].bool == true, let id = message["uuid"].string, id == turn?.messageID {
             turn?.isTakenUp = true
         }
+        if message["isReplay"].bool == true { settleSteer(message["uuid"].string) }
         if message["type"].string == "system", let mode = message["permissionMode"].string {
             applied.mode = mode
         }
@@ -206,6 +224,12 @@ actor ClaudeSession: AgentSession {
         default:
             break
         }
+    }
+
+    private func settleSteer(_ id: String?) {
+        guard let id, let index = turn?.steers.firstIndex(of: id) else { return }
+        turn?.steers.remove(at: index)
+        continuation.yield(.steered(id: id))
     }
 
     private func handleControlRequest(_ message: JSON) {
@@ -250,6 +274,7 @@ actor ClaudeSession: AgentSession {
         for (model, usage) in message["modelUsage"].object ?? [:] {
             if let window = usage["contextWindow"].int { windows.record(window, for: model) }
         }
+        for id in message["user_message_uuids"].array ?? [] { settleSteer(id.string) }
         defer { Task { await publishContextAndTitle() } }
         guard let turn else { return }
         let result = TurnOutcome.result(from: message, wasInterrupted: turn.isInterrupted)
@@ -263,6 +288,8 @@ actor ClaudeSession: AgentSession {
             // The CLI's own turn ended with our message still queued; the next result is ours.
             return
         }
+        // Whatever the turn did not take in is next in the CLI's queue.
+        guard turn.steers.isEmpty || turn.isInterrupted else { return }
         finishTurn(result)
     }
 

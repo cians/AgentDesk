@@ -11,6 +11,8 @@ public struct SidebarContent: Sendable, Hashable {
         public var isUnread: Bool
         /// Owning project, or `nil`.
         public var projectPath: String?
+        /// `Project.name` of the owning project.
+        public var projectName: String?
 
         public var id: SessionKey { session.key }
 
@@ -38,6 +40,10 @@ public struct SidebarContent: Sendable, Hashable {
     public var projects: [Project] = []
     /// Sessions without a project directory, newest first.
     public var unfiled: [Row] = []
+    /// `projects` and `unfiled` as one list, newest first.
+    public var recent: [Row] = []
+    /// Clients with sessions to list, whichever of them the user filters for.
+    public var providers: Set<ProviderID> = []
 
     public init() {}
 
@@ -63,6 +69,7 @@ public struct SidebarContent: Sendable, Hashable {
 
         // Few directories serve many sessions, so each is matched with its overlay only once.
         var matched: [String: (path: String, value: LibraryState.ProjectOverlay)] = [:]
+        let ownProjects = OwnProjects(sessions, resolver: resolver)
         for session in newestByKey(sessions) {
             let overlay = state[session: session.key]
             if overlay.isArchived { continue }
@@ -71,7 +78,7 @@ public struct SidebarContent: Sendable, Hashable {
             }
 
             var projectPath: String?
-            if let resolved = resolver.projectPath(for: session.directory) {
+            if let resolved = ownProjects.projectPath(for: session.directory) {
                 let project = matched[resolved] ?? overlays.find(resolved)
                 matched[resolved] = project
                 if project.value.isHidden { continue }
@@ -86,6 +93,7 @@ public struct SidebarContent: Sendable, Hashable {
                     && overlay.lastViewedAt.map { session.updatedAt > $0 } == true,
                 projectPath: projectPath
             )
+            content.providers.insert(session.key.provider)
             if let projectPath {
                 // A pinned row still makes its project known, for naming and searching.
                 rowsByProject[projectPath, default: []].append(contentsOf: row.isPinned ? [] : [row])
@@ -100,7 +108,7 @@ public struct SidebarContent: Sendable, Hashable {
         let owners = enclosingProjects(
             of: Array(rowsByProject.keys),
             isRepository: resolver.isRepository,
-            isIndependent: { overlays.find($0).value.isAdded }
+            isIndependent: { overlays.find($0).value.isAdded || ownProjects.contains($0) }
         )
         for (path, owner) in owners {
             let moved = (rowsByProject.removeValue(forKey: path) ?? []).map { $0.moved(to: owner) }
@@ -117,8 +125,16 @@ public struct SidebarContent: Sendable, Hashable {
                 contains(row.title, term) || row.projectPath.flatMap { names[$0] }.map { contains($0, term) } == true
             }
         }
+        // Applied after grouping: which project a session belongs to must not depend on the filter.
+        let provider = state.sidebarProvider
         func arranged(_ rows: [Row]) -> [Row] {
-            (terms.isEmpty ? rows : rows.filter(matches)).sorted(by: isNewer)
+            rows.filter { (provider == nil || $0.id.provider == provider) && (terms.isEmpty || matches($0)) }
+                .map { row in
+                    var row = row
+                    row.projectName = row.projectPath.flatMap { names[$0] }
+                    return row
+                }
+                .sorted(by: isNewer)
         }
 
         content.pinned = arranged(content.pinned)
@@ -126,7 +142,7 @@ public struct SidebarContent: Sendable, Hashable {
         content.projects = rowsByProject.compactMap { path, rows in
             let overlay = overlays.find(path).value
             let shown = arranged(rows)
-            if shown.isEmpty, !overlay.isAdded || !terms.isEmpty { return nil }
+            if shown.isEmpty, !overlay.isAdded || !terms.isEmpty || provider != nil { return nil }
             return Project(
                 path: path,
                 name: names[path] ?? path,
@@ -135,6 +151,7 @@ public struct SidebarContent: Sendable, Hashable {
             )
         }
         .sorted(by: precedes)
+        content.recent = (content.projects.flatMap(\.rows) + content.unfiled).sorted(by: isNewer)
         if terms.isEmpty {
             for index in content.projects.indices.dropFirst(openProjects) {
                 let project = content.projects[index]
@@ -148,7 +165,8 @@ public struct SidebarContent: Sendable, Hashable {
     }
 
     /// Without Git, every sub-directory an agent was started in would become a project of its own.
-    /// Such directories belong to the project around them, unless the user added them.
+    /// Such directories belong to the project around them, unless the user added them here or made
+    /// them a project in one of the clients.
     ///
     /// Directories that hold repositories, like `~/Projects`, are places where projects live and
     /// not projects around them, even if somebody once started an agent there.
@@ -247,6 +265,43 @@ public struct SidebarContent: Sendable, Hashable {
         }
         let order = lhs.name.localizedStandardCompare(rhs.name)
         return order == .orderedSame ? lhs.path < rhs.path : order == .orderedAscending
+    }
+}
+
+/// Directories that a client keeps as projects, even though they lie inside another one.
+private struct OwnProjects {
+    private let resolver: ProjectResolver
+    private var paths: [[String]: String] = [:]
+
+    init(_ sessions: [SessionSummary], resolver: ProjectResolver) {
+        self.resolver = resolver
+        var known: Set<String> = []
+        for session in sessions where session.isInOwnProject {
+            guard let directory = session.directory, known.insert(directory).inserted,
+                  let path = DirectoryPath(directory),
+                  let project = resolver.projectPath(for: directory).flatMap({ DirectoryPath($0) }),
+                  path.isWithin(project), !resolver.isWorktree(path, of: project), paths[path.folded] == nil
+            else { continue }
+            paths[path.folded] = path == project ? project.string : path.string
+        }
+    }
+
+    func contains(_ path: String) -> Bool {
+        DirectoryPath(path).map { paths[$0.folded] != nil } ?? false
+    }
+
+    /// What the resolver says, unless one of these projects is closer to the directory.
+    func projectPath(for directory: String?) -> String? {
+        guard let resolved = resolver.projectPath(for: directory) else { return nil }
+        guard !paths.isEmpty, let directory = directory.flatMap({ DirectoryPath($0) }),
+              let project = DirectoryPath(resolved), directory.isWithin(project)
+        else { return resolved }
+        var candidate = directory
+        while candidate != project {
+            if let own = paths[candidate.folded] { return own }
+            candidate = candidate.parent
+        }
+        return resolved
     }
 }
 

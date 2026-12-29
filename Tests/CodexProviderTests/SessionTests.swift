@@ -160,6 +160,49 @@ import Testing
         await turn.provider.shutdown()
     }
 
+    @Test func steersTheRunningTurn() async throws {
+        let turn = try await running()
+        try await turn.session.steer(UserInput(text: "use tabs"), id: "s")
+        let steer = try #require(turn.fake.sent("turn/steer").first)
+        #expect(steer["expectedTurnId"] == "turn-1")
+        #expect(steer["input"][0]["text"] == "use tabs")
+        #expect(await turn.events.first { $0 == .steered(id: "s") } != nil)
+        turn.completeTurn()
+        _ = await turn.events.turnResult()
+        await #expect(throws: AgentError.self) {
+            try await turn.session.steer(UserInput(text: "late"), id: "t")
+        }
+        await turn.provider.shutdown()
+    }
+
+    @Test func refusedSteerIsReported() async throws {
+        let turn = try await running(["turn/steer": { _ in ["error": ["code": -1, "message": "no active turn"] as JSON] }])
+        await #expect(throws: (any Error).self) {
+            try await turn.session.steer(UserInput(text: "x"), id: "s")
+        }
+        turn.completeTurn()
+        #expect(await turn.events.turnResult()?.status == .completed)
+        #expect(await !turn.events.events.contains(.steered(id: "s")))
+        await turn.provider.shutdown()
+    }
+
+    /// The app sends a message again that the turn did not take in by its end.
+    @Test func turnDoesNotEndBeforeTheFateOfASteerIsKnown() async throws {
+        let turn = try await running(["turn/steer": { _ in .null }])
+        async let steered: Void = turn.session.steer(UserInput(text: "x"), id: "s")
+        let request = try #require(await turn.fake.transport.waitForSent { $0["method"].string == "turn/steer" })
+        turn.completeTurn()
+        #expect(await turn.events.turnResult(timeout: .milliseconds(100)) == nil)
+        turn.fake.transport.emit(["id": request["id"], "result": ["turnId": "turn-1"] as JSON])
+        try await steered
+        #expect(await turn.events.turnResult()?.status == .completed)
+        let events = await turn.events.events
+        let taken = try #require(events.firstIndex(of: .steered(id: "s")))
+        let finished = try #require(events.firstIndex { if case .turnFinished = $0 { true } else { false } })
+        #expect(taken < finished)
+        await turn.provider.shutdown()
+    }
+
     @Test func deniesAnApprovalAndSteersWithTheFeedback() async throws {
         let turn = try await running()
         turn.notify("item/started", ["turnId": "turn-1", "item": [

@@ -62,6 +62,40 @@ struct LiveAntigravityTests {
         await provider.shutdown()
     }
 
+    /// Uses a store of its own.
+    @Test func messageDuringATurnJoinsIt() async throws {
+        let root = URL(filePath: NSTemporaryDirectory()).appending(path: "agentdesk-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var launcher = AgyLauncher.installed(executablePath: nil)
+        let connect = launcher.connect
+        launcher.connect = { try await connect($0 + ["--gemini-dir", root.path(percentEncoded: false)]) }
+        let provider = AntigravityProvider(launcher: launcher, geminiDirectory: root)
+        let settings = TurnSettings(modelID: "gemini-4-carbon", effort: "low", permissionMode: .ask)
+        let session = try await provider.startSession(SessionConfiguration(
+            directory: root.path(percentEncoded: false), settings: settings
+        ))
+        let events = EventCollector(session.events)
+        try await session.send(
+            UserInput(text: "Run exactly `sleep 5` in the shell. Then reply with one short sentence."), settings: settings
+        )
+        let asked = await events.first(timeout: .seconds(40)) {
+            if case .approvalRequested = $0 { true } else { false }
+        }
+        guard case .approvalRequested(let request) = asked, case .command("sleep 5", _) = request.subject else {
+            await provider.shutdown()
+            Issue.record("expected to be asked about the command, not \(String(describing: asked))")
+            return
+        }
+        await session.respond(to: request.id, with: .allow)
+        try await session.steer(UserInput(text: "End your reply with the word PINEAPPLE."), id: "s")
+        #expect(await events.turnResult(timeout: .seconds(60))?.status == .completed)
+        #expect(await events.events.contains(.steered(id: "s")))
+        #expect(await events.answers.joined().contains("PINEAPPLE"))
+        #expect(await events.turnResult(2, timeout: .seconds(2)) == nil)
+        await provider.shutdown()
+    }
+
     /// Two programs take turns in one conversation, both keeping their process. Uses a store of its own.
     @Test func conversationPassesBetweenPrograms() async throws {
         let root = URL(filePath: NSTemporaryDirectory()).appending(path: "agentdesk-live-\(UUID().uuidString)")

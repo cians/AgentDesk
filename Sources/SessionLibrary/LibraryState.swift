@@ -52,6 +52,10 @@ public struct LibraryState: Codable, Sendable, Hashable {
     /// User-specified executables, keyed by provider.
     public var executablePaths: [String: String] = [:]
     public var showsAutomatedSessions = false
+    /// One list of all sessions by their latest activity instead of a list per project.
+    public var sortsSidebarByActivity = false
+    /// The only client whose sessions the sidebar lists; `nil` lists all.
+    public var sidebarProvider: ProviderID?
     public var appearance = Appearance()
     /// How new sessions, and those never used here before, start out.
     public var defaultPermissionMode = PermissionMode.auto
@@ -68,6 +72,8 @@ public struct LibraryState: Codable, Sendable, Hashable {
         lastProvider = values.lenient(ProviderID.self, .lastProvider)
         executablePaths = try values.entries(String.self, .executablePaths)
         showsAutomatedSessions = values.lenient(Bool.self, .showsAutomatedSessions) ?? false
+        sortsSidebarByActivity = values.lenient(Bool.self, .sortsSidebarByActivity) ?? false
+        sidebarProvider = values.lenient(ProviderID.self, .sidebarProvider)
         appearance = values.lenient(Appearance.self, .appearance) ?? Appearance()
         defaultPermissionMode = values.lenient(PermissionMode.self, .defaultPermissionMode) ?? .auto
     }
@@ -80,13 +86,15 @@ public struct LibraryState: Codable, Sendable, Hashable {
         try values.encodeIfPresent(lastProvider, forKey: .lastProvider)
         try values.encode(executablePaths, forKey: .executablePaths)
         try values.encode(showsAutomatedSessions, forKey: .showsAutomatedSessions)
+        try values.encode(sortsSidebarByActivity, forKey: .sortsSidebarByActivity)
+        try values.encodeIfPresent(sidebarProvider, forKey: .sidebarProvider)
         try values.encode(appearance, forKey: .appearance)
         try values.encode(defaultPermissionMode, forKey: .defaultPermissionMode)
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessions, projects, lastSettings, lastProvider, executablePaths, showsAutomatedSessions
-        case appearance, defaultPermissionMode
+        case appearance, defaultPermissionMode, sortsSidebarByActivity, sidebarProvider
     }
 
     public subscript(session key: SessionKey) -> SessionOverlay {

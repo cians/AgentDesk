@@ -36,6 +36,11 @@ public struct ProjectResolver: Sendable {
         return fileSystem.gitEntry(in: path.string) != nil
     }
 
+    /// Whether the directory is a checkout of `project`, or lies in one, rather than a part of it.
+    func isWorktree(_ path: DirectoryPath, of project: DirectoryPath) -> Bool {
+        path != project && (claudeWorktreeOwner(of: path) != nil || isRepository(path.string))
+    }
+
     private func resolve(_ path: DirectoryPath) -> DirectoryPath? {
         if hasNoProject(path) { return nil }
         if let repository = claudeWorktreeOwner(of: path) { return resolve(repository) }

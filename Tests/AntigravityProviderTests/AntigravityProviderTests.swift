@@ -218,6 +218,64 @@ private let recordedID = "9903f99a-8676-41b8-91d5-45726c381de1"
         #expect(await run.events.answers == ["understood"])
     }
 
+    /// As recorded: the first prompt is answered as soon as the second takes the turn over.
+    @Test func promptDuringATurnTakesItOver() async throws {
+        let run = try await start()
+        let first = try await prompt(on: run.transport)
+        run.emit(commandCall("call-1", status: "in_progress", command: "sleep 6"))
+        // A step that begins after the message counts as having seen it.
+        _ = await run.events.first { if case .item = $0 { true } else { false } }
+        try await run.session.steer(UserInput(text: "also this"), id: "s")
+        let second = try await prompt(2, on: run.transport)
+        #expect(second["params"]["prompt"][0]["text"].string == "also this")
+        run.finish(first)
+        run.emit(commandCall("call-1", status: "completed", command: "sleep 6"))
+        #expect(await run.events.turnResult(timeout: .milliseconds(100)) == nil)
+        #expect(await !run.events.events.contains(.steered(id: "s")))
+
+        run.emit(chunk("done", id: "step-3"))
+        #expect(await run.events.first { $0 == .steered(id: "s") } != nil)
+        run.finish(second)
+        #expect(await run.events.turnResult()?.status == .completed)
+        let events = await run.events.events
+        let taken = try #require(events.firstIndex(of: .steered(id: "s")))
+        let answer = try #require(events.firstIndex {
+            if case .item(let item) = $0, case .assistant = item.content { true } else { false }
+        })
+        #expect(taken < answer)
+        await #expect(throws: AgentError.self) {
+            try await run.session.steer(UserInput(text: "late"), id: "t")
+        }
+    }
+
+    @Test func stoppingBeforeTheNextStepLeavesTheMessageToTheApp() async throws {
+        let run = try await start()
+        let first = try await prompt(on: run.transport)
+        run.emit(chunk("wri", id: "step-1"))
+        _ = await run.events.first { if case .item = $0 { true } else { false } }
+        try await run.session.steer(UserInput(text: "also this"), id: "s")
+        let second = try await prompt(2, on: run.transport)
+        run.finish(first)
+        // Still the step that was under way.
+        run.emit(chunk("ting", id: "step-1"))
+        await run.session.interrupt()
+        run.transport.emit(["id": second["id"], "result": ["stopReason": "cancelled"] as JSON])
+        #expect(await run.events.turnResult()?.status == .interrupted)
+        #expect(await !run.events.events.contains(.steered(id: "s")))
+    }
+
+    @Test func refusedPromptLeavesTheTurnAlone() async throws {
+        let run = try await start()
+        let first = try await prompt(on: run.transport)
+        try await run.session.steer(UserInput(text: "also this"), id: "s")
+        let second = try await prompt(2, on: run.transport)
+        run.transport.emit(["id": second["id"], "error": ["code": -32600, "message": "busy"] as JSON])
+        #expect(await run.events.turnResult(timeout: .milliseconds(100)) == nil)
+        run.finish(first)
+        #expect(await run.events.turnResult()?.status == .completed)
+        #expect(await !run.events.events.contains(.steered(id: "s")))
+    }
+
     @Test func fullAccessAllowsWithoutAsking() async throws {
         let run = try await start(mode: .fullAccess)
         let request = try await prompt(on: run.transport)

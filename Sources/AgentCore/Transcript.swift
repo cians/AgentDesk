@@ -200,6 +200,13 @@ public struct Plan: Codable, Sendable, Hashable {
     public var steps: [Step]
 
     public init(steps: [Step]) { self.steps = steps }
+
+    public var completedCount: Int { steps.count { $0.status == .completed } }
+    public var isCompleted: Bool { completedCount == steps.count }
+    /// What is being worked on, or else comes next.
+    public var currentStep: Step? {
+        steps.first { $0.status == .inProgress } ?? steps.first { $0.status == .pending }
+    }
 }
 
 public struct Notice: Codable, Sendable, Hashable {

@@ -8,11 +8,11 @@ private let web = "\(testHome)/code/web"
 
 private func session(
     _ id: String, _ directory: String? = app, at time: TimeInterval = 100, title: String? = nil,
-    provider: ProviderID = .claude, automated: Bool = false
+    provider: ProviderID = .claude, automated: Bool = false, ownProject: Bool = false
 ) -> SessionSummary {
     SessionSummary(
         key: SessionKey(provider, id), title: title ?? id, directory: directory,
-        updatedAt: Date(timeIntervalSince1970: time), isAutomated: automated)
+        updatedAt: Date(timeIntervalSince1970: time), isAutomated: automated, isInOwnProject: ownProject)
 }
 
 private func build(
@@ -176,6 +176,44 @@ private func ids(_ rows: [SidebarContent.Row]) -> [String] { rows.map(\.session.
         #expect(content.projects.map(\.name).sorted() == names)
     }
 
+    @Test func recentListsAllUnpinnedSessionsByActivity() {
+        let content = build(
+            [
+                session("a", app, at: 1), session("b", web, at: 4), session("c", nil, at: 3),
+                session("d", app, at: 5), session("pinned", app, at: 9),
+            ],
+            state(sessions: ["pinned": { $0.isPinned = true }], projects: [app: { $0.isCollapsed = true }]))
+        #expect(ids(content.recent) == ["d", "b", "c", "a"])
+        #expect(content.recent.map(\.projectName) == ["app", "web", nil, "app"])
+    }
+
+    @Test func providerFilterAppliesEverywhere() {
+        var state = state(
+            sessions: ["pinned": { $0.isPinned = true }], projects: ["/code/empty": { $0.isAdded = true }])
+        state.sidebarProvider = .codex
+        let sessions = [
+            session("pinned", at: 9), session("a", app, at: 1), session("b", app, at: 2, provider: .codex),
+            session("c", web, at: 3), session("d", nil, at: 4, provider: .codex), session("e", nil, at: 5),
+        ]
+        let content = build(sessions, state)
+        #expect(content.pinned.isEmpty)
+        #expect(content.projects.map(\.path) == [app])
+        #expect(ids(content.projects[0].rows) == ["b"])
+        #expect(ids(content.unfiled) == ["d"])
+        #expect(ids(content.recent) == ["d", "b"])
+        #expect(content.providers == [.claude, .codex])
+        #expect(ids(build(sessions, state, query: "app").recent) == ["b"])
+    }
+
+    @Test func providerFilterDoesNotChangeTheGrouping() {
+        var state = LibraryState()
+        state.sidebarProvider = .codex
+        let content = build(
+            [session("outer", "/x/site"), session("inner", "/x/site/docs", provider: .codex)], state)
+        #expect(content.projects.map(\.path) == ["/x/site"])
+        #expect(ids(content.projects[0].rows) == ["inner"])
+    }
+
     @Test func projectsAndRowsSortByActivity() {
         let content = build([
             session("z", web, at: 5), session("b", web, at: 9),
@@ -223,7 +261,8 @@ private func ids(_ rows: [SidebarContent.Row]) -> [String] { rows.map(\.session.
         #expect(filtered.projects.map(\.path) == [app])
         #expect(filtered.projects[0].isCollapsed == false)
         #expect(ids(filtered.pinned) == ["pinned"])
-        #expect(build(sessions, library, query: "nothing") == SidebarContent())
+        let nothing = build(sessions, library, query: "nothing")
+        #expect(nothing.pinned.isEmpty && nothing.projects.isEmpty && nothing.unfiled.isEmpty && nothing.recent.isEmpty)
     }
 
     @Test func subdirectoriesBelongToTheProjectAroundThem() {
@@ -238,6 +277,30 @@ private func ids(_ rows: [SidebarContent.Row]) -> [String] { rows.map(\.session.
         #expect(paths(["/code", "/code/repo", "/code/notes"]) == ["/code", "/code/notes", "/code/repo"])
         let library = state(projects: ["/work/lab/own": { $0.isAdded = true }])
         #expect(paths(["/work/lab", "/work/lab/own"], library) == ["/work/lab", "/work/lab/own"])
+    }
+
+    @Test(arguments: [false, true])
+    func projectsOfAClientStayApartFromTheProjectAroundThem(isRepository: Bool) {
+        let files = FakeFileSystem(isRepository ? ["/work/lab": .directory] : [:])
+        let content = SidebarContent.build(
+            sessions: [
+                session("outer", "/work/lab", at: 1), session("run", "/work/lab/results/run1", at: 2),
+                session("own", "/work/lab/med", at: 3, provider: .antigravity, ownProject: true),
+                session("below", "/work/lab/med/tasks/a", at: 4), session("same", "/work/lab/Med", at: 5),
+            ],
+            state: LibraryState(), resolver: makeResolver(files))
+        #expect(content.projects.map { $0.path.lowercased() } == ["/work/lab/med", "/work/lab"])
+        #expect(content.projects.map { ids($0.rows) } == [["same", "below", "own"], ["run", "outer"]])
+    }
+
+    @Test func worktreesAndScratchDirectoriesAreNoProjectsOfTheirOwn() {
+        let content = build([
+            session("tree", "\(app)/.claude/worktrees/x", ownProject: true), session("main", app),
+            session("temp", "/tmp/x", ownProject: true),
+        ])
+        #expect(content.projects.map(\.path) == [app])
+        #expect(content.projects[0].rows.count == 2)
+        #expect(ids(content.unfiled) == ["temp"])
     }
 
     @Test func onlyRecentProjectsAreOpenUntilTheUserDecides() {

@@ -19,6 +19,7 @@ struct ConversationIndex: Sendable {
         var source: AntigravityStore
         var updated: Double?
         var isAutomated: Bool
+        var project: String?
     }
 
     private struct Listing: Sendable {
@@ -181,7 +182,10 @@ struct ConversationIndex: Sendable {
             directory: entry.workspace.flatMap(Self.path),
             updatedAt: entry.updated.map { Date(timeIntervalSince1970: $0) } ?? .distantPast,
             origin: store.origin,
-            isAutomated: entry.isAutomated
+            isAutomated: entry.isAutomated,
+            // Projects the user created have a UUID. Everything else shares `default-cli-project` or
+            // `outside-of-project`.
+            isInOwnProject: entry.project.flatMap(UUID.init(uuidString:)) != nil
         )
     }
 
@@ -229,7 +233,8 @@ struct ConversationIndex: Sendable {
                    \(Self.seconds(modified)),
                    \(temporary),
                    \(hidden),
-                   \(steps)
+                   \(steps),
+                   \(column("project_id", or: "''"))
             FROM conversation_summaries
             WHERE conversation_id IS NOT NULL
             """
@@ -244,7 +249,7 @@ struct ConversationIndex: Sendable {
                     listing.entries.append(Entry(
                         id: id, title: row.string(1) ?? "", preview: row.string(2) ?? "",
                         workspace: row.string(3), owner: Self.store(named: row.string(4)), source: store,
-                        updated: row.double(5), isAutomated: row.double(6) == 1
+                        updated: row.double(5), isAutomated: row.double(6) == 1, project: row.string(9)
                     ))
                 }
             }

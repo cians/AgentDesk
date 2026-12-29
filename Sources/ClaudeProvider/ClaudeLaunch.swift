@@ -44,6 +44,10 @@ enum ClaudeLaunch {
     static func environment() async -> [String: String] {
         var environment = await ShellEnvironment.shared.variables()
         environment["CLAUDE_CODE_ENTRYPOINT"] = "agentdesk"
+        // Newer models get no to-do list unless asked for. Of the two kinds, `TodoWrite` repeats the
+        // whole list with every change, so a resumed session never lacks the steps from before.
+        environment["CLAUDE_CODE_ENABLE_TODO_TOOLS"] = "1"
+        environment["CLAUDE_CODE_ENABLE_TASKS"] = "0"
         return environment
     }
 

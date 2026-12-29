@@ -35,6 +35,10 @@ actor CodexSession: AgentSession {
     /// Turns given up on locally, whose late messages must not bring them back.
     private var abandonedTurnIDs: Set<String> = []
     private var interruptWatchdog: Task<Void, Never>?
+    private var steersInFlight = 0
+    /// The end of the turn, held back until it is known whether the turn took in a message that
+    /// was on its way; the app would otherwise send that message again.
+    private var heldCompletion: JSON?
     /// The running turn of each thread, by thread ID.
     private var transcripts: [String: Transcript] = [:]
     private var roster = CodexAgentRoster()
@@ -113,6 +117,25 @@ actor CodexSession: AgentSession {
             if isDisconnected { continuation.finish() }
             throw error
         }
+    }
+
+    func steer(_ input: UserInput, id: String) async throws {
+        guard !isClosed, !isDisconnected, let current = turn, let turnID = current.id, !current.wantsInterrupt
+        else { throw AgentError.requestFailed("当前没有可以引导的任务。") }
+        steersInFlight += 1
+        defer {
+            steersInFlight -= 1
+            if steersInFlight == 0, let completed = heldCompletion {
+                heldCompletion = nil
+                completeTurn(completed)
+            }
+        }
+        _ = try await connection.call("turn/steer", [
+            "threadId": key.id,
+            "expectedTurnId": turnID,
+            "input": Self.encode(input),
+        ])
+        continuation.yield(.steered(id: id))
     }
 
     func interrupt() async {
@@ -314,6 +337,10 @@ actor CodexSession: AgentSession {
         guard let current = turn, let id = completed["id"].string else { return }
         guard current.id == id || current.id == nil && !abandonedTurnIDs.contains(id) else { return }
         turn?.id = id
+        guard steersInFlight == 0 else {
+            heldCompletion = completed
+            return
+        }
         let status = CodexItemMapper.turnStatus(completed["status"]) ?? .completed
         finishTurn(
             status,
@@ -325,6 +352,7 @@ actor CodexSession: AgentSession {
     private func finishTurn(_ status: TurnSummary.Status, error: AgentError? = nil, durationMs: Int? = nil) {
         guard let current = turn else { return }
         turn = nil
+        heldCompletion = nil
         interruptWatchdog?.cancel()
         let turnID = current.id ?? current.token.uuidString
         // A sub-agent may well go on, and keep waiting for its answer.

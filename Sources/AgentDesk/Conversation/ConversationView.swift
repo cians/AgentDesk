@@ -54,7 +54,9 @@ struct ConversationView: View {
                 ComposerView(
                     draft: $conversation.draft,
                     conversation: conversation,
-                    placeholder: conversation.isRunning ? "继续输入，当前任务完成后发送" : "继续对话"
+                    placeholder: conversation.canSteer
+                        ? "继续输入，↩ 排队，⇥ 立即引导"
+                        : conversation.isRunning ? "继续输入，当前任务完成后发送" : "继续对话"
                 ) {
                     let input = conversation.draft.input
                     conversation.draft = Draft()

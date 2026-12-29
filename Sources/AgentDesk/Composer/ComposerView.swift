@@ -19,7 +19,8 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let conversation, !conversation.queue.isEmpty { QueueStrip(conversation: conversation) }
+            if let plan = conversation?.plan { PlanStrip(plan: plan) }
+            if let conversation, !conversation.queue.isEmpty || !conversation.steers.isEmpty { QueueStrip(conversation: conversation) }
             if !draft.attachments.isEmpty { AttachmentStrip(attachments: $draft.attachments) }
             PromptEditor(
                 text: $draft.text,
@@ -82,8 +83,13 @@ struct ComposerView: View {
         } else {
             RoundButton(title: "发送", systemImage: "arrow.up", isProminent: !draft.isEmpty, action: onSubmit)
                 .disabled(draft.isEmpty)
-                .help(conversation?.isRunning == true ? "排队发送（↩）" : "发送（↩）")
+                .help(sendHelp)
         }
+    }
+
+    private var sendHelp: String {
+        guard let conversation, conversation.isRunning else { return "发送（↩）" }
+        return conversation.canSteer ? "排队发送（↩），或立即引导当前任务（⇥）" : "排队发送（↩）"
     }
 
     // MARK: Keys and slash commands
@@ -99,6 +105,14 @@ struct ComposerView: View {
             }
             return true
         case .tab:
+            // Not a variant of ⌘↩: that allows a pending approval, which may appear at any moment,
+            // and SwiftUI takes ⇧⌘↩ for it as well.
+            if suggestions.isEmpty, let conversation, conversation.canSteer, !draft.isEmpty {
+                let input = draft.input
+                draft = Draft()
+                conversation.steer(input)
+                return true
+            }
             guard !suggestions.isEmpty else { return false }
             complete(suggestions[min(highlightedCommand, suggestions.count - 1)])
             return true
@@ -193,30 +207,118 @@ private struct CommandSuggestions: View {
     }
 }
 
+/// The agent's to-do list, which scrolls out of sight in the transcript while the agent works.
+private struct PlanStrip: View {
+    let plan: Plan
+    @AppStorage("isPlanExpanded") private var isExpanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { isExpanded.toggle() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "checklist").foregroundStyle(.tertiary)
+                    Text("计划 \(plan.completedCount)/\(plan.steps.count)").monospacedDigit().fontWeight(.medium)
+                    if !isExpanded { Text(plan.currentStep?.title ?? "已全部完成").lineLimit(1) }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                }
+                .frame(minHeight: 28)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help(isExpanded ? "收起计划" : "展开计划")
+            if isExpanded {
+                // Takes the height of the steps until there are too many of them.
+                ViewThatFits(in: .vertical) {
+                    steps
+                    ScrollView { steps }
+                }
+                .frame(maxHeight: 200)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var steps: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(plan.steps.enumerated(), id: \.offset) { _, step in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    icon(of: step.status)
+                    Text(step.title)
+                        .foregroundStyle(step.status == .inProgress ? .primary : .secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+    }
+
+    private func icon(of status: Plan.Step.Status) -> some View {
+        switch status {
+        case .pending: Image(systemName: "circle").foregroundStyle(AnyShapeStyle(.tertiary)).accessibilityLabel("待办")
+        case .inProgress:
+            Image(systemName: "circle.dotted.circle").foregroundStyle(AnyShapeStyle(.tint)).accessibilityLabel("进行中")
+        case .completed:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(AnyShapeStyle(.green)).accessibilityLabel("已完成")
+        }
+    }
+}
+
 private struct QueueStrip: View {
     let conversation: Conversation
 
     var body: some View {
         VStack(spacing: 0) {
+            ForEach(conversation.steers) { steer in
+                row(steer.input, systemImage: "arrow.turn.down.right") {
+                    Text("等待当前步骤完成").foregroundStyle(.tertiary).padding(.trailing, 6)
+                }
+            }
             ForEach(conversation.queue.enumerated(), id: \.offset) { index, input in
-                HStack(spacing: 8) {
-                    Image(systemName: "clock").foregroundStyle(.tertiary)
-                    Text(input.text.isEmpty ? "\(input.attachments.count) 个附件" : input.text.asSessionTitle(limit: 120))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
+                row(input, systemImage: "clock") {
+                    if conversation.canSteer {
+                        Button("引导") { conversation.steerFromQueue(at: index) }
+                            .buttonStyle(.quiet)
+                            .help("不等当前任务结束，让它在下一步就看到这条消息")
+                    }
                     Button("移除", systemImage: "xmark") { conversation.removeFromQueue(at: index) }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.quietIcon)
                 }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(.leading, 14)
-                .padding(.trailing, 8)
-                .padding(.vertical, 3)
             }
         }
         .padding(.top, 8)
+        .padding(.bottom, 5)
         .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func row(
+        _ input: UserInput, systemImage: String, @ViewBuilder actions: () -> some View
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage).foregroundStyle(.tertiary)
+            Text(input.text.isEmpty ? "\(input.attachments.count) 个附件" : input.text.asSessionTitle(limit: 120))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            actions()
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .frame(minHeight: 26)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 1)
     }
 }
 

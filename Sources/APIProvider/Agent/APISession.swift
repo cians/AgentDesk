@@ -41,6 +41,16 @@ actor APISession: AgentSession {
     private var transcript: TranscriptBuffer
 
     private var turn: Task<Void, Never>?
+    /// Messages for the running turn, taken in before its next request.
+    private var steers: [Steer] = []
+    /// Between the start of a turn and its last request.
+    private var acceptsSteers = false
+
+    private struct Steer {
+        var id: String
+        var message: UserTurn
+        var item: TranscriptItem
+    }
     private var isStarting = false
     private var isClosed = false
     private var isDiscarded = false
@@ -103,7 +113,21 @@ actor APISession: AgentSession {
         if !message.images.isEmpty, !target.model.supportsImages {
             notice(.warning, "当前模型不支持图片，图片没有发送给模型。")
         }
+        acceptsSteers = true
         turn = Task { await run(target, settings) }
+    }
+
+    func steer(_ input: UserInput, id: String) async throws {
+        guard !isClosed, let turn, !turn.isCancelled, acceptsSteers else {
+            throw AgentError.requestFailed("当前没有可以引导的任务。")
+        }
+        steers.append(Steer(
+            id: id, message: UserTurn(text: input.promptText, images: try input.images.map(InlineImage.init)),
+            item: TranscriptItem(
+                id: UUID().uuidString, timestamp: .now,
+                content: .user(UserMessage(text: input.text, attachments: input.attachments))
+            )
+        ))
     }
 
     func interrupt() {
@@ -142,6 +166,8 @@ actor APISession: AgentSession {
         } catch {
             if !Task.isCancelled { failure = AgentError(error) }
         }
+        acceptsSteers = false
+        steers = []
         let status: TurnSummary.Status = Task.isCancelled ? .interrupted : failure == nil ? .completed : .failed
         // Kept in the transcript so that the reason survives a reload.
         if let failure { notice(.error, failure.localizedDescription) }
@@ -166,6 +192,7 @@ actor APISession: AgentSession {
         }
         for _ in 0..<Self.requestLimit {
             try Task.checkCancellation()
+            takeInSteers(for: target)
             makeRoom(window: target.model.contextWindow)
             let history = record.conversation
             let request = GenerationRequest(
@@ -179,11 +206,26 @@ actor APISession: AgentSession {
                 compatibility: compatibility[target.modelID] ?? Compatibility()
             )
             let calls = try await reply(to: request, from: target)
-            if calls.isEmpty { return }
+            if calls.isEmpty {
+                if steers.isEmpty { return }
+                continue
+            }
             await runTools(calls, offered: tools, mode: settings.permissionMode)
             try Task.checkCancellation()
         }
         notice(.warning, "本轮已经请求模型 \(Self.requestLimit) 次，先停在这里。发送“继续”可以接着做。")
+    }
+
+    private func takeInSteers(for target: Target) {
+        for steer in steers {
+            record.conversation.append(.user(steer.message))
+            transcript.upsert(steer.item)
+            continuation.yield(.steered(id: steer.id))
+            if !steer.message.images.isEmpty, !target.model.supportsImages {
+                notice(.warning, "当前模型不支持图片，图片没有发送给模型。")
+            }
+        }
+        steers = []
     }
 
     static let efforts: [ReasoningEffort] = ["low", "medium", "high"]

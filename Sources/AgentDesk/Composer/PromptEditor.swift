@@ -114,10 +114,11 @@ struct PromptEditor: NSViewRepresentable {
     }
 }
 
-private final class PromptTextView: NSTextView {
+final class PromptTextView: NSTextView {
     var placeholder = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
     var onPasteImage: ((NSImage) -> Void)?
     var onPasteFiles: (([URL]) -> Void)?
+    var pasteboard = NSPasteboard.general
 
     func height(forWidth width: CGFloat) -> CGFloat {
         let font = font ?? .systemFont(ofSize: 14)
@@ -140,21 +141,39 @@ private final class PromptTextView: NSTextView {
         )
     }
 
+    // TextKit 2 draws the text in subviews, so typing alone does not redraw this view and would
+    // leave the placeholder behind the text.
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         needsDisplay = true
     }
 
     override func paste(_ sender: Any?) {
-        let pasteboard = NSPasteboard.general
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL], !urls.isEmpty {
             onPasteFiles?(urls)
-        } else if pasteboard.string(forType: .string) == nil, let image = NSImage(pasteboard: pasteboard) {
+        } else if !hasText, let image = NSImage(pasteboard: pasteboard) {
             onPasteImage?(image)
         } else {
             pasteAsPlainText(sender)
         }
+    }
+
+    // A plain text view disables the menu item, and with it ⌘V, while the pasteboard holds no text.
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), isEditable, hasFilesOrImage { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    private var hasText: Bool { pasteboard.string(forType: .string)?.isEmpty == false }
+
+    private var hasFilesOrImage: Bool {
+        pasteboard.availableType(from: [.fileURL]) != nil || NSImage.canInit(with: pasteboard)
     }
 
     // Files dropped on the text would otherwise be inserted as paths; the composer handles drops.

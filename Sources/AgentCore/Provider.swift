@@ -84,6 +84,12 @@ public protocol AgentSession: AnyObject, Sendable {
     /// starts a turn.
     func send(_ input: UserInput, settings: TurnSettings) async throws
 
+    /// Hands the running turn a message, which the model sees with its next request. `.steered(id)`
+    /// reports that the turn has taken it in. If that has not happened by `.turnFinished`, the
+    /// client will not act on the message any more and it is the app's again. Throws when there is
+    /// no turn to steer.
+    func steer(_ input: UserInput, id: String) async throws
+
     /// Stops the running turn. The turn still ends with `.turnFinished`. No-op when idle.
     func interrupt() async
 
@@ -126,6 +132,8 @@ public enum AgentEvent: Sendable, Hashable {
     case item(TranscriptItem)
     /// Appends to the text of an existing `assistant` or `reasoning` item, or to the output of a `tool` item.
     case textDelta(itemID: String, delta: String)
+    /// The running turn has taken in the message given to `steer` under this ID.
+    case steered(id: String)
     case approvalRequested(ApprovalRequest)
     /// The request no longer needs an answer (answered, or withdrawn by the client).
     case approvalResolved(id: String)

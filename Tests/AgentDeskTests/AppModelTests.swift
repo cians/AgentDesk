@@ -175,6 +175,15 @@ struct AppModelTests {
         #expect(opened.settings.permissionMode == .ask)
     }
 
+    @Test func newSessionIsNotHiddenByTheSidebarFilter() {
+        let app = TestApp()
+        app.model.sidebarProvider = .codex
+        _ = app.startSession("Hi", with: .codex)
+        #expect(app.model.sidebarProvider == .codex)
+        _ = app.startSession("Hi", with: .claude)
+        #expect(app.model.sidebarProvider == nil)
+    }
+
     @Test func textSizeStaysReadable() {
         app.model.changeTextSize(by: 1)
         #expect(app.model.appearance.textSize == 15)

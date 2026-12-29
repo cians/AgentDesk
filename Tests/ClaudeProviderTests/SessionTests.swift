@@ -305,6 +305,57 @@ struct SessionTests {
         #expect(await events.turnResult(2)?.status == .completed)
     }
 
+    @Test(arguments: [true, false])
+    func steeredMessageBelongsToTheTurn(isFoldedIn: Bool) async throws {
+        let harness = try Harness()
+        let (session, events) = try await started(harness)
+        let transport = harness.transport
+        try await session.steer(UserInput(text: "插话"), id: "s")
+        let sent = await transport.waitForSent { $0["message"]["content"][0]["text"] == "插话" }
+        #expect(sent?["uuid"] == "s")
+        if !isFoldedIn {
+            // Too late for this turn: the CLI starts another one with it.
+            transport.emit(Script.success)
+            #expect(await events.turnResult(timeout: .milliseconds(100)) == nil)
+            transport.emit(["type": "system", "subtype": "init"])
+        }
+        #expect(await !events.events.contains(.steered(id: "s")))
+        transport.emit(["type": "user", "isReplay": true, "uuid": "s"])
+        transport.emit(Script.success)
+        #expect(await events.turnResult()?.status == .completed)
+        #expect(await events.events.count { $0 == .steered(id: "s") } == 1)
+        #expect(await !events.events.contains(.turnStarted))
+    }
+
+    @Test func resultNamesTheMessagesItAnswered() async throws {
+        let harness = try Harness()
+        let (session, events) = try await started(harness)
+        try await session.steer(UserInput(text: "插话"), id: "s")
+        harness.transport.emit(Script.success.setting("user_message_uuids", to: ["s"]))
+        #expect(await events.turnResult()?.status == .completed)
+        #expect(await events.events.contains(.steered(id: "s")))
+    }
+
+    @Test func interruptWithdrawsWhatTheTurnHasNotTakenIn() async throws {
+        let harness = try Harness()
+        let (session, events) = try await started(harness)
+        try await session.steer(UserInput(text: "已收下"), id: "a")
+        try await session.steer(UserInput(text: "未收下"), id: "b")
+        harness.transport.emit(["type": "user", "isReplay": true, "uuid": "a"])
+        _ = await events.first { $0 == .steered(id: "a") }
+        await session.interrupt()
+        let requests = harness.transport.sent.map { $0["request"] }
+        let withdrawn = requests.filter { $0["subtype"] == "cancel_async_message" }
+        #expect(withdrawn.map { $0["message_uuid"] } == ["b"])
+        #expect(requests.last?["subtype"] == "interrupt")
+        harness.transport.emit(["type": "result", "subtype": "error_during_execution", "is_error": true])
+        #expect(await events.turnResult()?.status == .interrupted)
+        #expect(await !events.events.contains(.steered(id: "b")))
+        await #expect(throws: AgentError.self) {
+            try await session.steer(UserInput(text: "晚了"), id: "c")
+        }
+    }
+
     @Test func reportsContextAndNewTitle() async throws {
         let harness = try Harness { message, transport in
             guard message["request"]["subtype"].string == "get_context_usage" else { return false }

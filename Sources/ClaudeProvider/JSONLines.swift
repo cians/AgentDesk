@@ -28,18 +28,20 @@ extension Data {
         range(of: Data(text.utf8)) != nil
     }
 
-    /// Whether the line can be a `user`, `assistant` or `system` record, or report a background task.
+    /// Whether the line can be a `user`, `assistant` or `system` record, or something that arrived
+    /// during a turn: the end of a background task or a message of the user.
     var mayBeMessageRecord: Bool {
         // Message records open with `parentUuid`; a line that opens with its type can be judged at once.
         if starts(with: Array(#"{"type":""#.utf8)) {
             let type = dropFirst(9)
-            if type.starts(with: Array("attachment\"".utf8)) { return containsBytes("<task-notification>") }
+            if type.starts(with: Array("attachment\"".utf8)) { return containsBytes("\"queued_command\"") }
             return ["user\"", "assistant\"", "system\""].contains { type.starts(with: Array($0.utf8)) }
         }
         return containsBytes(#""type":"user""#)
             || containsBytes(#""type":"assistant""#)
             || containsBytes(#""type":"system""#)
             || containsBytes("<task-notification>")
+            || containsBytes("\"queued_command\"")
     }
 }
 

@@ -21,8 +21,19 @@ actor AntigravitySession: AgentSession {
         var isPromptSent = false
         /// Reasons the user gave for denials, to be sent when the current prompt returns.
         var feedback: [String] = []
+        /// Prompts sent while it runs that no step has followed yet.
+        var steers: [Steer] = []
         var isInterrupted = false
         var interruptWatchdog: Task<Void, Never>?
+    }
+
+    /// A prompt sent during a turn takes the turn over: the previous prompt is answered at once
+    /// although the work goes on, and the response to the new one ends the turn.
+    private struct Steer {
+        var id: String
+        var promptTag: String
+        /// The prompt it took over from, until that is answered.
+        var previousTag: String?
     }
 
     private struct Approval {
@@ -71,6 +82,8 @@ actor AntigravitySession: AgentSession {
     /// How often the index has not yet listed the agent of a call.
     private var unmatchedPolls: [String: Int] = [:]
     private var lastActivity = ContinuousClock.now
+    /// The step whose text or thoughts arrived last.
+    private var lastMessageID: String?
     private var watcher: Task<Void, Never>?
     private var permissionMode = PermissionMode.ask
     private var turn: Turn?
@@ -159,6 +172,21 @@ actor AntigravitySession: AgentSession {
                 turn = spontaneous
                 throw error
             }
+        }
+    }
+
+    func steer(_ input: UserInput, id: String) async throws {
+        try requireConnection()
+        guard let current = turn, !current.isInterrupted, !current.isSending,
+              current.isPromptSent || current.isSpontaneous
+        else { throw AgentError.requestFailed("当前没有可以引导的任务。") }
+        let blocks = try PromptContent.blocks(for: input)
+        turn?.steers.append(Steer(id: id, promptTag: nextPromptTag, previousTag: current.promptTag))
+        do {
+            try await submit(blocks)
+        } catch {
+            if turn?.number == current.number { withdrawSteer(id) }
+            throw error
         }
     }
 
@@ -266,9 +294,11 @@ actor AntigravitySession: AgentSession {
         }
     }
 
+    private var nextPromptTag: String { "\(inbox.id)-\(promptCount + 1)" }
+
     private func submit(_ blocks: [JSON]) async throws {
+        let tag = nextPromptTag
         promptCount += 1
-        let tag = "\(inbox.id)-\(promptCount)"
         turn?.promptTag = tag
         turn?.isPromptSent = false
         turn?.isSpontaneous = false
@@ -280,6 +310,23 @@ actor AntigravitySession: AgentSession {
         guard turn?.promptTag == tag else { return }
         turn?.isPromptSent = true
         if turn?.isInterrupted == true { cancelPrompt() }
+    }
+
+    /// The turn goes on with the prompt before.
+    private func withdrawSteer(_ id: String) {
+        guard let index = turn?.steers.firstIndex(where: { $0.id == id }),
+              let steer = turn?.steers.remove(at: index)
+        else { return }
+        turn?.promptTag = steer.previousTag
+        turn?.isPromptSent = steer.previousTag != nil
+        turn?.isSpontaneous = steer.previousTag == nil
+    }
+
+    /// Nothing announces that the model has seen a message sent during the turn, but it is part of
+    /// every request from then on. Stopped before the next step, the conversation never gets it.
+    private func settleSteers() {
+        for steer in turn?.steers ?? [] { emit(.steered(id: steer.id)) }
+        turn?.steers = []
     }
 
     private func cancelPrompt() {
@@ -344,6 +391,16 @@ actor AntigravitySession: AgentSession {
         default: false
         }
         if isWork { startSpontaneousTurn() }
+        switch update["sessionUpdate"].string {
+        case "agent_message_chunk", "agent_thought_chunk":
+            guard let id = update["messageId"].string, id != lastMessageID else { break }
+            lastMessageID = id
+            settleSteers()
+        case "tool_call" where isWork:
+            settleSteers()
+        default:
+            break
+        }
         emit(mapper.apply(update))
         if update["name"].string == "invoke_subagent" {
             directory.record(mapper.subagentCalls, of: key.id, isComplete: isNew)
@@ -432,7 +489,11 @@ actor AntigravitySession: AgentSession {
 
     private func receiveResponse(tag: String, result: Result<JSON, RPCError>) async {
         if tag == abandonedTag { abandonedTag = nil }
+        if let index = turn?.steers.firstIndex(where: { $0.previousTag == tag }) {
+            turn?.steers[index].previousTag = nil
+        }
         guard let current = turn, current.promptTag == tag else { return }
+        if case .success(let response) = result, response["stopReason"].string != "cancelled" { settleSteers() }
         switch result {
         case .success(let response):
             var notice: String?
@@ -461,6 +522,9 @@ actor AntigravitySession: AgentSession {
             guard error != .connectionClosed else { return }
             if current.isInterrupted {
                 finishTurn(.interrupted)
+            } else if let steer = current.steers.last, steer.promptTag == tag, steer.previousTag != nil {
+                // Only the message was refused.
+                withdrawSteer(steer.id)
             } else {
                 finishTurn(.failed, error: .antigravity(error))
             }

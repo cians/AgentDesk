@@ -29,6 +29,47 @@ struct InterruptTests {
         #expect(messages[3]["content"].string == "next")
     }
 
+    @Test func steeredMessageGoesOutWithTheNextRequest() async throws {
+        let harness = try Harness()
+        try await harness.addEndpoint()
+        let write = ScriptedCall("write_file", ["path": "a", "content": "x"], id: "w")
+        harness.service.enqueue(Chat.calls([write]), Chat.text("done"))
+        let run = try await harness.start(.ask)
+        try await run.send()
+        let approval = try #require(await run.approval())
+        try await run.session.steer(UserInput(text: "also b"), id: "s")
+        await run.session.respond(to: approval.id, with: .allow)
+        #expect(await run.events.turnResult()?.status == .completed)
+        #expect(await run.events.events.contains(.steered(id: "s")))
+        let messages = harness.service.bodies[1]["messages"].array ?? []
+        #expect(messages.map { $0["role"].string } == ["system", "user", "assistant", "tool", "user"])
+        #expect(messages.last?["content"].string == "also b")
+        await #expect(throws: AgentError.self) {
+            try await run.session.steer(UserInput(text: "late"), id: "t")
+        }
+
+        let summary = SessionSummary(key: run.session.key, title: "", updatedAt: .now)
+        let stored = try await harness.relaunched().history(of: summary).items
+        #expect(stored.count { if case .user = $0.content { true } else { false } } == 2)
+    }
+
+    @Test func interruptedTurnLeavesTheSteeredMessageAlone() async throws {
+        let harness = try Harness()
+        try await harness.addEndpoint()
+        harness.service.enqueue(
+            .stream([Chat.chunk(["content": "partial"])], hangs: true), Chat.text("unused")
+        )
+        let run = try await harness.start()
+        try await run.send()
+        _ = await run.events.first { if case .textDelta = $0 { true } else { false } }
+        try await run.session.steer(UserInput(text: "more"), id: "s")
+        await run.session.interrupt()
+        #expect(await run.events.turnResult()?.status == .interrupted)
+        // Not taken in, so it is the app's again.
+        #expect(await !run.events.events.contains(.steered(id: "s")))
+        #expect(harness.service.bodies.count == 1)
+    }
+
     @Test func interruptsARunningCommandAndItsChildren() async throws {
         let harness = try Harness()
         try await harness.addEndpoint()

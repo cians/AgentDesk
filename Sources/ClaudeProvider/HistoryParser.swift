@@ -74,9 +74,14 @@ struct HistoryParser {
         case "assistant": addAssistant(record)
         case "system" where record["subtype"].string == "compact_boundary": addCompaction(record)
         case "system" where record["subtype"].string == "local_command": addCommandOutput(record)
-        // A completion that arrived while a turn was running is stored as a queued command.
+        // What arrived while a turn was running is stored as a queued command: completions of
+        // background tasks, and messages of the user.
         case "attachment" where record["attachment"]["type"].string == "queued_command":
-            addNotification(record["attachment"]["prompt"].string)
+            if record["attachment"]["commandMode"].string == "prompt" {
+                addSteer(record)
+            } else {
+                addNotification(record["attachment"]["prompt"].string)
+            }
         default: break
         }
     }
@@ -125,6 +130,23 @@ struct HistoryParser {
         turn = Turn(id: id, startedAt: timestamp, endedAt: timestamp, firstItem: firstItem)
         planID = nil
         didReplyEndTurn = false
+    }
+
+    /// A message the user sent into the running turn, which goes on with it.
+    private mutating func addSteer(_ record: JSON) {
+        let attachment = record["attachment"]
+        guard !isSubagent, let id = record["uuid"].string else { return }
+        let message: JSON = [
+            "type": "user", "uuid": id, "origin": attachment["origin"], "isMeta": attachment["isMeta"],
+            "message": ["role": "user", "content": attachment["prompt"]] as JSON,
+        ]
+        guard let prompt = TypedPrompt(record: message) else { return }
+        let timestamp = ClaudeTimestamp.date(record["timestamp"])
+        transcript.upsert(TranscriptItem(
+            id: id, timestamp: timestamp,
+            content: .user(UserMessage(text: prompt.text, attachments: prompt.attachments))
+        ))
+        markActivity(at: timestamp)
     }
 
     /// Reports the end of a background task.

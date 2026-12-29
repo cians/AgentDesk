@@ -204,7 +204,7 @@ private struct UsageSection: View {
                 ForEach(limits.groups, id: \.self) { group in
                     VStack(alignment: .leading, spacing: 10) {
                         Text(group.title ?? clientName).fontWeight(.medium)
-                        ForEach(group.windows, id: \.self, content: row)
+                        ForEach(group.windows, id: \.self) { UsageWindowRow(window: $0) }
                     }
                 }
             } else if !isLoading {
@@ -212,8 +212,13 @@ private struct UsageSection: View {
             }
         }
     }
+}
 
-    private func row(_ window: UsageLimits.Window) -> some View {
+/// One quota window: when it resets and how much is left.
+struct UsageWindowRow: View {
+    let window: UsageLimits.Window
+
+    var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(window.title)

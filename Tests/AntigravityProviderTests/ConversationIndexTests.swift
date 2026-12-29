@@ -38,6 +38,20 @@ import Testing
         #expect(sessions[2].updatedAt == .distantPast)
     }
 
+    @Test func recognisesProjectsOfTheClient() async throws {
+        let gemini = try GeminiDirectory()
+        try gemini.createSummaries(store: .desktop)
+        for (id, project) in [
+            ("own", "11111111-2222-4333-8444-555555555555"), ("cli", "default-cli-project"),
+            ("outside", "outside-of-project"), ("none", ""),
+        ] {
+            try gemini.addSummary(id, to: .desktop, extra: ("project_id", "'\(project)'"))
+        }
+        let sessions = try await ConversationIndex(gemini: gemini.url).sessions()
+        #expect(sessions.count == 4)
+        #expect(sessions.filter(\.isInOwnProject).map(\.key.id) == ["own"])
+    }
+
     @Test func mergesBothStores() async throws {
         let gemini = try GeminiDirectory()
         try gemini.createSummaries(store: .cli, older: true)

@@ -78,6 +78,101 @@ struct ConversationTests {
         #expect(session.sent == ["one"])
     }
 
+    // MARK: Steering
+
+    private func userTexts(_ conversation: Conversation) -> [String] {
+        conversation.debugItems.compactMap { if case .user(let message) = $0.content { message.text } else { nil } }
+    }
+
+    @Test func steeredMessageEntersTheTranscriptWhenTheTurnTakesItIn() async throws {
+        let (conversation, session) = await running()
+        conversation.submit(UserInput(text: "two"))
+        conversation.steerFromQueue(at: 0)
+        await eventually { session.steers["two"] != nil }
+        #expect(conversation.queue.isEmpty)
+        #expect(conversation.steers.map(\.input.text) == ["two"])
+        #expect(userTexts(conversation).last == "one")
+
+        session.emit(.steered(id: try #require(session.steers["two"])))
+        await eventually { conversation.steers.isEmpty }
+        #expect(userTexts(conversation).last == "two")
+        session.finishTurn()
+        await eventually { !conversation.isRunning }
+        await settle()
+        #expect(session.sent == ["one"])
+    }
+
+    @Test func steeredMessageThatMissedTheTurnIsSentNext() async {
+        let (conversation, session) = await running()
+        conversation.submit(UserInput(text: "three"))
+        conversation.steer(UserInput(text: "two"))
+        await eventually { session.steers["two"] != nil }
+        session.finishTurn()
+        await eventually { session.sent == ["one", "two"] }
+        #expect(conversation.steers.isEmpty)
+        #expect(conversation.queue.map(\.text) == ["three"])
+    }
+
+    @Test(arguments: [TurnSummary.Status.interrupted, .failed])
+    func steeredMessageReturnsToTheDraft(status: TurnSummary.Status) async {
+        let (conversation, session) = await running()
+        conversation.steer(UserInput(text: "two"))
+        await eventually { session.steers["two"] != nil }
+        if status == .interrupted { conversation.interrupt() }
+        session.finishTurn(status)
+        await eventually { !conversation.isRunning }
+        #expect(conversation.draft.text == "two")
+        await settle()
+        #expect(session.sent == ["one"])
+    }
+
+    @Test func planIsShownUntilItIsDone() async throws {
+        let app = TestApp()
+        let conversation = app.startSession("one")
+        await eventually { app.claude.live.first?.sent == ["one"] }
+        let session = app.claude.live[0]
+        func plan(_ statuses: Plan.Step.Status...) -> Plan { Plan(steps: statuses.map { .init(title: "s", status: $0) }) }
+        func emit(_ plan: Plan) { session.emit(.item(TranscriptItem(id: "p", content: .plan(plan)))) }
+
+        emit(plan(.completed, .inProgress))
+        await eventually { conversation.plan == plan(.completed, .inProgress) }
+        session.finishTurn()
+        await eventually { !conversation.isRunning }
+        #expect(conversation.plan != nil)
+
+        conversation.submit(UserInput(text: "two"))
+        #expect(conversation.plan == nil)
+        await eventually { session.sent.count == 2 }
+        emit(plan(.completed, .completed))
+        await eventually { conversation.plan?.isCompleted == true }
+        session.finishTurn()
+        await eventually { conversation.plan == nil }
+    }
+
+    @Test func unfinishedPlanComesBackWithTheHistory() async {
+        let app = TestApp()
+        let open = Plan(steps: [.init(title: "a", status: .completed), .init(title: "b", status: .pending)])
+        let user = TranscriptItem(id: "u", content: .user(UserMessage(text: "go")))
+        let item = TranscriptItem(id: "p", content: .plan(open))
+        for (id, items, expected) in [
+            ("open", [user, item, .answer("x")], open), ("superseded", [item, user], nil),
+        ] as [(String, [TranscriptItem], Plan?)] {
+            app.claude.history = { SessionHistory(items: items) }
+            let conversation = await app.open(await app.list(id, of: app.claude))
+            #expect(conversation.plan == expected)
+        }
+    }
+
+    @Test func refusedSteerWaitsInTheQueue() async {
+        let (conversation, session) = await running()
+        session.refusesSteers = true
+        conversation.steer(UserInput(text: "two"))
+        await eventually { conversation.queue.map(\.text) == ["two"] }
+        #expect(conversation.steers.isEmpty)
+        session.finishTurn()
+        await eventually { session.sent == ["one", "two"] }
+    }
+
     // MARK: Stop
 
     @Test func stoppingBeforeTheClientAcceptedTheMessageReachesItAfterwards() async {

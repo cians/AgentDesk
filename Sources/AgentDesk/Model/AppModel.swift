@@ -332,6 +332,8 @@ final class AppModel {
         updateLibrary {
             $0.lastSettings = newSessionSettings
             $0.lastProvider = newSessionProvider
+            // The new session has to show up in the sidebar.
+            if $0.sidebarProvider != newSessionProvider { $0.sidebarProvider = nil }
         }
         newSessionSettings.permissionMode = library.defaultPermissionMode
         observe(conversation)
@@ -502,6 +504,8 @@ final class AppModel {
             $0[project: path].isAdded = true
             $0[project: path].isHidden = false
             $0[project: path].isCollapsed = false
+            // The filter hides projects without matching sessions.
+            $0.sidebarProvider = nil
         }
         showNewSession(project: path)
     }
@@ -524,6 +528,17 @@ final class AppModel {
     var showsAutomatedSessions: Bool {
         get { library.showsAutomatedSessions }
         set { updateLibrary { $0.showsAutomatedSessions = newValue } }
+    }
+
+    var sortsSidebarByActivity: Bool {
+        get { library.sortsSidebarByActivity }
+        set { updateLibrary { $0.sortsSidebarByActivity = newValue } }
+    }
+
+    /// The only client whose sessions are listed, or `nil` for all.
+    var sidebarProvider: ProviderID? {
+        get { library.sidebarProvider }
+        set { updateLibrary { $0.sidebarProvider = newValue } }
     }
 
     var defaultPermissionMode: PermissionMode {

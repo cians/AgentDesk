@@ -20,6 +20,8 @@ private func sampleState(title: String = "Renamed") -> LibraryState {
     state.lastProvider = .codex
     state.executablePaths = ["claude": "/opt/bin/claude"]
     state.showsAutomatedSessions = true
+    state.sortsSidebarByActivity = true
+    state.sidebarProvider = .codex
     return state
 }
 

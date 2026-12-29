@@ -85,6 +85,9 @@ enum Automation {
             } else {
                 app.startNewSession()
             }
+        case "steer":
+            guard let conversation = app.currentConversation else { return ["error": "no conversation"] }
+            conversation.steer(UserInput(text: command["text"].string ?? ""))
         case "model":
             guard let provider = command["provider"].string.flatMap(ProviderID.init(rawValue:)),
                   let model = app.catalog.model(command["id"].string, of: provider)
@@ -179,6 +182,7 @@ enum Automation {
             "isRunning": conversation?.isRunning,
             "isLoading": conversation?.phase == .loading,
             "queue": conversation?.queue.count,
+            "steers": conversation?.steers.count,
             "approvals": conversation?.approvals.map { "\($0.subject)" },
             "context": conversation?.contextUsage.map { "\($0.usedTokens)/\($0.windowTokens)" },
             "items": conversation?.debugItems.map { "\($0.id): \("\($0.content)".prefix(300))" },
@@ -187,6 +191,9 @@ enum Automation {
                 "pinned": app.sidebar.pinned.count,
                 "projects": app.sidebar.projects.map { "\($0.name) (\($0.rows.count))" },
                 "unfiled": app.sidebar.unfiled.count,
+                "recent": app.sidebar.recent.map(\.title),
+                "byActivity": app.sortsSidebarByActivity,
+                "provider": app.sidebarProvider?.rawValue,
             ] as JSON,
             "models": ProviderID.allCases.map { "\($0.rawValue): \(app.catalog.models(of: $0).count) \(app.catalog.errors[$0] ?? "")" },
             "statuses": ProviderID.allCases.map { "\($0.rawValue): \(app.catalog.statuses[$0].map { "\($0)" } ?? "nil")" },

@@ -21,7 +21,16 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - `--replay-user-messages` echoes our messages with the `uuid` we gave them. A message sent while the
   CLI runs a turn of its own can be folded into that turn, whose only `result` then has the origin
   `task-notification`; the echo tells which turn took the message.
+- A message sent during any turn goes into the CLI's queue. The turn takes it in with its next request
+  to the model; if there is none, it starts the next turn. The echo comes when it is taken in, and
+  `result.user_message_uuids` lists the messages a turn answered. `cancel_async_message`
+  `{message_uuid}` withdraws a queued one; without that, it still runs after an `interrupt`.
+  (Read from the CLI's own descriptions in 2.1.358 and from stored sessions, not recorded live.)
 - `--allow-dangerously-skip-permissions` only makes `bypassPermissions` selectable later.
+- Models after Opus 4.7, Sonnet 4.6 and Haiku 4.5 get no to-do list by default.
+  `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` turns it on; with `CLAUDE_CODE_ENABLE_TASKS=0` it is `TodoWrite`,
+  which sends the whole list each time, instead of `TaskCreate`/`TaskUpdate`, which send changes.
+  Claude Desktop brings a planning tool of its own (`mcp__ccd_turn__update_plan`).
 - Set `CLAUDE_CODE_ENTRYPOINT=agentdesk`; it is recorded as `entrypoint` in the history.
 - Closing standard input ends the process after the current turn.
 
@@ -127,6 +136,8 @@ omits the `jsonrpc` field. The full schema can be generated with
 5. `thread/start` `{cwd, model, approvalPolicy, sandbox}` / `thread/resume` `{threadId, excludeTurns:true}`.
 6. `turn/start` `{threadId, input, model, effort, approvalPolicy, approvalsReviewer, sandboxPolicy}`.
    Overrides stick for later turns. `turn/interrupt` `{threadId, turnId}`.
+   `turn/steer` `{threadId, expectedTurnId, input}` adds input to the running turn and fails when
+   that turn is not the active one.
 
 **One writer per thread.** A process that has a thread loaded holds a lock on it; `thread/resume` in
 any other process fails with "already has an active writer". `thread/read` always works and reads the
@@ -216,6 +227,12 @@ nothing can be done about that from here. (`--process-per-session` also avoids s
 sub-conversations into processes of their own.) Loading does not change `last_modified_time`; a turn
 does within about five seconds.
 
+**Prompts during a turn** join it (recorded with 1.6.4). The previous `session/prompt` is answered at once
+with `end_turn`, although its work goes on; the response to the new one ends the turn. Running tools
+are not disturbed. The model sees the message with its next step, which is also where the history has
+it; text that is being written is finished first. `session/cancel` ends the whole turn, and a
+message that no step has followed by then is missing from the history.
+
 Further quirks: calls to MCP servers have the kind `execute`. The to-do list is a tool call,
 `update_steps`. `ask_question` puts its question into the chat and reports itself as failed. After
 `session/resume` there is no `usage_update` before the next request; `session/load` sends one.
@@ -224,7 +241,8 @@ Further quirks: calls to MCP servers have the kind `execute`. The to-do list is 
 `~/.gemini/<store>/conversation_summaries.db` (SQLite, WAL) read-only instead: table
 `conversation_summaries` with `conversation_id`, `title` (often empty), `preview`, `step_count`,
 `last_modified_time` (text, UTC), `workspace_uris` (JSON array of `file://` URIs), `app_data_dir`,
-`killed`, `parent_conversation_id`, and in newer stores `non_top_level`. Each store's database may
+`killed`, `parent_conversation_id`, `project_id`, and in newer stores `non_top_level`. `project_id` is
+a UUID for projects the user created and otherwise `default-cli-project` or `outside-of-project`. Each store's database may
 also list the other store's conversations.
 
 `agy models` prints `<id>\t<Name (Level)>` per line; variants differ only in the effort suffix.

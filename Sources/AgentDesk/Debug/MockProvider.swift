@@ -113,8 +113,13 @@ actor MockSession: AgentSession {
         let prefix = "\(key.id)-\(turnCount)"
         turn = Task {
             let start = Date.now
-            let isComplete = input.text.contains("提问")
-                ? await playQuestions(prefix) : await play(prefix, asksPermission: settings.permissionMode == .ask)
+            let isComplete = if input.text.contains("提问") {
+                await playQuestions(prefix)
+            } else if input.text.contains("计划") {
+                await playPlan(prefix)
+            } else {
+                await play(prefix, asksPermission: settings.permissionMode == .ask)
+            }
             let duration = Int(Date.now.timeIntervalSince(start) * 1_000)
             let status: TurnSummary.Status = isComplete ? .completed : .interrupted
             continuation.yield(.item(TranscriptItem(
@@ -122,6 +127,14 @@ actor MockSession: AgentSession {
             )))
             continuation.yield(.contextUsage(MockTranscript.usage))
             continuation.yield(.turnFinished(TurnResult(status: status, durationMs: duration)))
+        }
+    }
+
+    /// Taken in after a moment, as if a step had to finish first.
+    func steer(_ input: UserInput, id: String) async throws {
+        Task {
+            try await Task.sleep(for: .seconds(1.5))
+            continuation.yield(.steered(id: id))
         }
     }
 
@@ -180,6 +193,19 @@ actor MockSession: AgentSession {
             continuation.yield(.textDelta(itemID: "\(prefix)-m", delta: "\(chunk) "))
         }
         emit("m", .assistant(AssistantMessage(text: MockTranscript.answer)))
+        return true
+    }
+
+    /// For messages containing "计划".
+    private func playPlan(_ prefix: String) async -> Bool {
+        let titles = ["找出错误被忽略的位置", "把 login() 改为 async throws，并在所有调用处处理错误", "补充单元测试", "更新文档"]
+        for done in 0...titles.count {
+            let steps = titles.enumerated().map { index, title in
+                Plan.Step(title: title, status: index < done ? .completed : index == done ? .inProgress : .pending)
+            }
+            continuation.yield(.item(TranscriptItem(id: "\(prefix)-p", timestamp: .now, content: .plan(Plan(steps: steps)))))
+            guard (try? await Task.sleep(for: .seconds(3))) != nil else { return false }
+        }
         return true
     }
 

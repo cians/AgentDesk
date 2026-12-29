@@ -4,25 +4,29 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(AppModel.self) private var app
-    /// How many rows each section shows; the key is a project path or `unfiledSection`.
+    /// How many rows each section shows; the key is a project path or one of the constants below.
     @State private var visibleCounts: [String: Int] = [:]
     @State private var renaming: SidebarContent.Row?
     @State private var newTitle = ""
     @State private var showsAllProjects = false
     @AppStorage("sidebar.showsProjects") private var showsProjects = true
     @AppStorage("sidebar.showsUnfiled") private var showsUnfiled = true
+    @AppStorage("sidebar.showsRecent") private var showsRecent = true
     @FocusState private var isSearching: Bool
 
     private static let unfiledSection = ""
+    private static let recentSection = "recent"
     private static let initialProjects = 8
     private static let initialRows = 4
     private static let initialUnfiledRows = 12
+    private static let initialRecentRows = 40
 
     var body: some View {
         List(selection: selection) {
             Section {
                 NewSessionRow()
                 SearchField(isFocused: $isSearching)
+                FilterRow()
             }
             if !app.sidebar.pinned.isEmpty {
                 Section {
@@ -31,29 +35,7 @@ struct SidebarView: View {
                     Text("置顶").font(Theme.sidebarHeader)
                 }
             }
-            Section {
-                if showsProjects || isFiltering { projects }
-            } header: {
-                SectionHeader(title: "项目", isExpanded: $showsProjects) {
-                    Button("添加项目", systemImage: "folder.badge.plus") { ProjectPanel.present(app) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.quietIcon)
-                        .help("添加项目目录…（⇧⌘O）")
-                }
-            }
-            Section {
-                if showsUnfiled || isFiltering {
-                    rows(app.sidebar.unfiled, section: Self.unfiledSection, limit: Self.initialUnfiledRows, indent: 0)
-                    if app.sidebar.unfiled.isEmpty { placeholder("还没有无目录的会话") }
-                }
-            } header: {
-                SectionHeader(title: "会话", isExpanded: $showsUnfiled) {
-                    Button("新建无目录会话", systemImage: "square.and.pencil") { app.showNewSession() }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.quietIcon)
-                        .help("新建不使用项目目录的会话（⌘N）")
-                }
-            }
+            if app.sortsSidebarByActivity { recentSection } else { projectSections }
         }
         .listStyle(.sidebar)
         // Small rows, but with type and height of our own: the system's 11 pt is hard to read, and
@@ -70,7 +52,52 @@ struct SidebarView: View {
         }
     }
 
+    /// All sessions by their latest activity, whichever project they belong to.
+    private var recentSection: some View {
+        Section {
+            if showsRecent || isFiltering {
+                rows(app.sidebar.recent, section: Self.recentSection, limit: Self.initialRecentRows, indent: 0)
+                if app.sidebar.recent.isEmpty { placeholder(isNarrowed ? "没有匹配的会话" : "还没有会话") }
+            }
+        } header: {
+            SectionHeader(title: "最近", isExpanded: $showsRecent) { newSessionButton }
+        }
+    }
+
+    @ViewBuilder
+    private var projectSections: some View {
+        Section {
+            if showsProjects || isFiltering { projects }
+        } header: {
+            SectionHeader(title: "项目", isExpanded: $showsProjects) {
+                Button("添加项目", systemImage: "folder.badge.plus") { ProjectPanel.present(app) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.quietIcon)
+                    .help("添加项目目录…（⇧⌘O）")
+            }
+        }
+        Section {
+            if showsUnfiled || isFiltering {
+                rows(app.sidebar.unfiled, section: Self.unfiledSection, limit: Self.initialUnfiledRows, indent: 0)
+                if app.sidebar.unfiled.isEmpty { placeholder(isNarrowed ? "没有匹配的会话" : "还没有无目录的会话") }
+            }
+        } header: {
+            SectionHeader(title: "会话", isExpanded: $showsUnfiled) {
+                newSessionButton
+            }
+        }
+    }
+
+    private var newSessionButton: some View {
+        Button("新建无目录会话", systemImage: "square.and.pencil") { app.showNewSession() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.quietIcon)
+            .help("新建不使用项目目录的会话（⌘N）")
+    }
+
     private var isFiltering: Bool { !app.searchText.isEmpty }
+    /// Some sessions may be left out, so an empty list does not mean that there are none.
+    private var isNarrowed: Bool { isFiltering || app.sidebarProvider != nil }
 
     @ViewBuilder
     private var projects: some View {
@@ -90,7 +117,7 @@ struct SidebarView: View {
             .font(Theme.sidebarCaption)
             .foregroundStyle(.secondary)
         }
-        if all.isEmpty { placeholder(isFiltering ? "没有匹配的项目会话" : "还没有项目") }
+        if all.isEmpty { placeholder(isNarrowed ? "没有匹配的项目会话" : "还没有项目") }
     }
 
     private var selection: Binding<SessionKey?> {
@@ -243,6 +270,45 @@ private struct SearchField: View {
     }
 }
 
+/// Narrows the list to one client's sessions, and switches between projects and latest activity.
+private struct FilterRow: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button { app.sidebarProvider = nil } label: { Text("全部").font(Theme.sidebarCaption) }
+                .buttonStyle(QuietButtonStyle(isActive: app.sidebarProvider == nil))
+                .accessibilityAddTraits(app.sidebarProvider == nil ? .isSelected : [])
+                .help("显示所有客户端的会话")
+            ForEach(providers) { provider in
+                let isActive = app.sidebarProvider == provider
+                Button { app.sidebarProvider = isActive ? nil : provider } label: {
+                    FamilyIcon(family: provider.family, size: 14)
+                }
+                .buttonStyle(QuietButtonStyle(isActive: isActive))
+                .accessibilityLabel("只看 \(provider.displayName)")
+                .accessibilityAddTraits(isActive ? .isSelected : [])
+                .help(isActive ? "显示所有客户端的会话" : "只看 \(provider.displayName) 的会话")
+            }
+            Spacer(minLength: 0)
+            Button("按最新消息排序", systemImage: "clock") { app.sortsSidebarByActivity.toggle() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(QuietButtonStyle(isActive: app.sortsSidebarByActivity))
+                .accessibilityAddTraits(app.sortsSidebarByActivity ? .isSelected : [])
+                .help(app.sortsSidebarByActivity ? "改为按项目分组" : "改为按最新消息排序，不分项目")
+        }
+        .frame(height: Theme.sidebarRowHeight)
+        .selectionDisabled()
+    }
+
+    /// Third-party APIs are offered only to those who use them.
+    private var providers: [ProviderID] {
+        ProviderID.allCases.filter {
+            $0 != .api || app.sidebar.providers.contains(.api) || app.sidebarProvider == .api
+        }
+    }
+}
+
 private struct ProjectRow: View {
     @Environment(AppModel.self) private var app
     let project: SidebarContent.Project
@@ -309,7 +375,7 @@ private struct SessionRow: View {
         }
         .padding(.leading, indent)
         .modifier(SidebarRowStyle(isSelected: app.selectedKey == row.id) { isHovering = $0 })
-        .help(row.title)
+        .help(row.projectName.map { "\(row.title)\n\($0)" } ?? row.title)
     }
 
     @ViewBuilder
@@ -340,9 +406,10 @@ private struct SidebarFooter: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        HStack {
+        HStack(spacing: 2) {
             SettingsLink { Label("设置", systemImage: "gearshape").font(Theme.sidebarFont) }
                 .buttonStyle(.quiet)
+            UsageButton()
             Spacer()
             if app.isRefreshing {
                 ProgressView().controlSize(.small).padding(.trailing, 6)

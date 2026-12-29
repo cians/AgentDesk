@@ -60,7 +60,7 @@ final class GeminiDirectory {
                 killed numeric NOT NULL DEFAULT false, parent_conversation_id TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'CASCADE_RUN_STATUS_IDLE',
                 not_fully_idle numeric NOT NULL DEFAULT false, raw_summary BLOB
-                \(older ? "" : ", non_top_level NUMERIC NOT NULL DEFAULT 0")
+                \(older ? "" : ", non_top_level NUMERIC NOT NULL DEFAULT 0, project_id TEXT NOT NULL DEFAULT ''")
             );
             """, store: store)
     }
