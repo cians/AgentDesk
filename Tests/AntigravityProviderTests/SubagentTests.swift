@@ -35,6 +35,10 @@ private extension GeminiDirectory {
         )
     }
 
+    func kill(_ id: String) throws {
+        try execute("UPDATE conversation_summaries SET killed = 1 WHERE conversation_id = '\(id)'", store: .cli)
+    }
+
     func setStatus(_ id: String, running: Bool) throws {
         try execute("""
             UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_\(running ? "RUNNING" : "IDLE")'
@@ -151,6 +155,66 @@ private func session(_ id: String = parent) -> SessionSummary {
             .compactMap { $0["params"]["sessionId"].string }
         // Closing a running sub-conversation would stop its agent.
         #expect(closed == (running ? [parent] : [parent, child]))
+    }
+
+    /// The agent works in another process while the history is read, and the session that continues the
+    /// conversation later never hears of it.
+    @Test func recordedAgentsAreFollowedWithoutTheirSession() async throws {
+        let gemini = try GeminiDirectory()
+        try gemini.createSummaries(store: .cli)
+        try gemini.addSummary(parent, to: .cli)
+        try gemini.addSubagent(child, role: "One", created: 1, running: true)
+        try gemini.addSubagent(secondChild, role: "Two", created: 2, running: true)
+        let fake = agy(calls: [invoke("c1", role: "One"), invoke("c2", role: "Two")])
+        let provider = fake.provider(gemini)
+        let ids: Set = ["\(parent)/c1", "\(parent)/c2"]
+        #expect(agents(try await provider.history(of: session()).items).map(\.status) == [.running, .running])
+        #expect(await provider.subagentStatuses(ids, of: session())
+            == ["\(parent)/c1": .running, "\(parent)/c2": .running])
+
+        let live = try await provider.startSession(SessionConfiguration(
+            directory: gemini.workspace, resuming: parent, settings: TurnSettings()
+        ))
+        try gemini.setStatus(child, running: false)
+        #expect(await provider.subagentStatuses(ids, of: session())
+            == ["\(parent)/c1": .completed, "\(parent)/c2": .running])
+        try gemini.setStatus(secondChild, running: false)
+        try gemini.kill(secondChild)
+        #expect(await provider.subagentStatuses(ids, of: session())
+            == ["\(parent)/c1": .completed, "\(parent)/c2": .cancelled])
+        // The transcript is not read again for that.
+        #expect(try fake.transport().sent.count { $0["method"].string == "session/load" } == 1)
+        await live.close()
+    }
+
+    /// As after the user has changed the path of the executable.
+    @Test func aNewProviderLearnsTheCallsFirst() async throws {
+        let gemini = try GeminiDirectory()
+        try gemini.createSummaries(store: .cli)
+        try gemini.addSubagent(child, role: "One", created: 1, running: false)
+        let provider = agy(calls: [invoke("c1", role: "One")]).provider(gemini)
+        #expect(await provider.subagentStatuses(["\(parent)/c1"], of: session()) == ["\(parent)/c1": .completed])
+        // Not in the index, which may be unreadable for a moment.
+        #expect(await provider.subagentStatuses(["\(parent)/c9"], of: session()) == [:])
+        // Of a sub-conversation that has not been loaded.
+        #expect(await provider.subagentStatuses(["\(child)/c1"], of: session()) == [:])
+    }
+
+    @Test func killedAgentsAreOverWhateverTheirStatus() async throws {
+        let gemini = try GeminiDirectory()
+        try gemini.createSummaries(store: .cli)
+        try gemini.addSubagent(child, role: "One", created: 1, running: true)
+        try gemini.kill(child)
+        let fake = agy(calls: [invoke("c1", role: "One")])
+        let provider = fake.provider(gemini)
+
+        #expect(agents(try await provider.history(of: session()).items).map(\.status) == [.cancelled])
+        let history = try await provider.subagentHistory("\(parent)/c1", of: session())
+        #expect(history.items.last?.id == "turn-end-0")
+        // Should it still be at work after all, closing its conversation would interfere.
+        #expect(try !fake.transport().sent.contains {
+            $0["method"].string == "session/close" && $0["params"]["sessionId"].string == child
+        })
     }
 
     @Test func subagentNotYetCreatedShowsItsPrompt() async throws {

@@ -27,6 +27,10 @@ live connection: `send` starts a turn, `events` reports everything that happens.
   `.subagent(id:event:)` while the session is live, and from `subagentHistory(_:of:)` afterwards.
   Clicking one in the transcript opens it in the side panel. Their sessions never show up in the
   sidebar, and their approvals are ordinary ones with `subagentID` set.
+- A live session reports only on agents it started itself. Those that the history calls running may work
+  in another process, so nobody would announce their end. While the conversation is visible,
+  `SubagentPanel` has them looked up with `subagentStatuses(_:of:)` until none is left. The badge, the
+  panel and the transcript all follow from that. Agents of the live session are left to it.
 - `TranscriptItem` has a hand-written flat JSON encoding because the web renderer and the API
   session store depend on it.
 
@@ -44,7 +48,8 @@ the queue and the live session. `Tests/AgentDeskTests` pins the rules down:
   sent next, or returned to the composer after a stop or a failure.
 - Other front ends may continue a session at any time. `AgentProvider.lastChange` tells when it was
   last written to; `Conversation` compares that when the user returns to the session or to the app,
-  and before every message, and rereads the history if somebody else was faster. Nothing is polled.
+  and before every message, and rereads the history if somebody else was faster. Nothing is polled, except
+  for agents that only the history calls running.
 - A provider with `locksOpenSessions` (Codex) keeps others out while a session is live. Idle sessions
   are let go when the app loses the focus. Grants "for this session" end with that.
 - *Busy* means a running turn, an open approval or a working background agent. Only idle sessions

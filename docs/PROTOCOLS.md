@@ -217,6 +217,10 @@ sub-conversations (their replay lacks the prompt).
   `not_fully_idle` in the index, and `session/load` the sub-conversation for its transcript.
 - `session/close` on a sub-conversation that is still working stops the agent.
 - The index does not record that an agent was interrupted, so history shows it as completed.
+- An agent may go on in an older process after its parent was loaded by a new one. Its end changes its own
+  row only, not the `last_modified_time` of the parent, and `session/resume` does not mention it (seen with
+  1.6.5). `killed` outranks `status`: `agy`'s own index of active conversations (`…_exempt_recency`)
+  leaves killed ones out even when `status` still says running.
 
 **No locks, no rereading.** A process keeps every conversation it has loaded in memory, also after
 `session/close`, and never notices what another process adds. If it then takes a prompt, it writes its

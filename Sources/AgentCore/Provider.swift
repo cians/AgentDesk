@@ -28,6 +28,14 @@ public protocol AgentProvider: AnyObject, Sendable {
     /// the sub-agent is still running. Item IDs match those of the live `.subagent` events.
     func subagentHistory(_ id: Subagent.ID, of session: SessionSummary) async throws -> SessionHistory
 
+    /// What the client currently records about sub-agents that the history called running. No live
+    /// session reports on those: they may work in another process, or have ended with one. Cheap, as it
+    /// is asked again and again. Leaves out agents it cannot tell anything about right now; `nil`
+    /// when asking again would not help either.
+    func subagentStatuses(
+        _ ids: Set<Subagent.ID>, of session: SessionSummary
+    ) async -> [Subagent.ID: ToolCall.Status]?
+
     /// Starts a new session, or continues `configuration.resuming`.
     func startSession(_ configuration: SessionConfiguration) async throws -> any AgentSession
 
@@ -40,6 +48,10 @@ public protocol AgentProvider: AnyObject, Sendable {
 
 extension AgentProvider {
     public func lastChange(of session: SessionSummary) async -> Date? { nil }
+
+    public func subagentStatuses(
+        _ ids: Set<Subagent.ID>, of session: SessionSummary
+    ) async -> [Subagent.ID: ToolCall.Status]? { nil }
 
     public var locksOpenSessions: Bool { false }
 

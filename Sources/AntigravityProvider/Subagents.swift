@@ -85,8 +85,9 @@ final class SubagentDirectory: Sendable {
 }
 
 extension ToolCall.Status {
-    /// A sub-agent's state according to the index.
+    /// A sub-agent's state according to the index. `agy` itself does not count a killed conversation as
+    /// active, whatever its `status` says; the process that should have updated that may be gone.
     init(subagent record: SubagentRecord) {
-        self = record.isRunning ? .running : record.isKilled ? .cancelled : .completed
+        self = record.isKilled ? .cancelled : record.isRunning ? .running : .completed
     }
 }

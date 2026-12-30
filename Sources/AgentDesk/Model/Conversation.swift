@@ -118,6 +118,25 @@ final class Conversation: Identifiable {
             guard let self, let summary else { return [] }
             return try await agent.subagentHistory(id, of: summary).items
         }
+        subagents.checkAgents = { [weak self] in await self?.checkSubagents() ?? false }
+    }
+
+    /// Settles agents that the history called running and that have ended since. The live session, if
+    /// there is one, does not know them.
+    /// - Returns: Whether there are some left that the client can tell something about.
+    private func checkSubagents() async -> Bool {
+        let unattended = subagents.running.subtracting(workingSubagents)
+        guard !unattended.isEmpty, let summary else { return false }
+        let statuses = await agent.subagentStatuses(unattended, of: summary)
+        guard !Task.isCancelled else { return false }
+        // The live session may have taken one up in the meantime, and knows better.
+        let remaining = subagents.running.subtracting(workingSubagents)
+        let ended = (statuses ?? [:]).filter { remaining.contains($0.key) && $0.value.isFinished }
+        if !ended.isEmpty {
+            subagents.update(ended)
+            for item in transcript.items.compactMap({ $0.updatingSubagents(ended) }) { add(item) }
+        }
+        return statuses != nil && !remaining.subtracting(ended.keys).isEmpty
     }
 
     func loadHistory() async {
@@ -193,6 +212,8 @@ final class Conversation: Identifiable {
         guard let summary, await changeMadeElsewhere() != nil else { return }
         let outdated = session
         session = nil
+        // Its agents go with it, and nobody would report their end. The history may know better.
+        if outdated != nil { stopSubagents() }
         await outdated?.close()
         try await readHistory(of: summary)
         plan = nil

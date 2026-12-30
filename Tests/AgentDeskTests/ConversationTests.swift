@@ -1,6 +1,7 @@
 import AgentCore
 import Foundation
 import Testing
+import TranscriptUI
 @testable import AgentDesk
 
 struct ConversationTests {
@@ -301,6 +302,112 @@ struct ConversationTests {
         await conversation.loadHistory()
         #expect(conversation.subagents.runningCount == 1)
         #expect(!conversation.isBusy)
+    }
+
+    /// A visible conversation whose history calls the agent "a" running.
+    private func watching(_ page: TranscriptController) async -> Conversation {
+        provider.history = { SessionHistory(items: [.agentCall("a", .running)]) }
+        let conversation = existing()
+        conversation.subagents.checkInterval = .milliseconds(5)
+        conversation.subagents.attach(page, directory: "/tmp")
+        await conversation.loadHistory()
+        return conversation
+    }
+
+    private func recordedStatus(of agent: String, in conversation: Conversation) -> ToolCall.Status? {
+        conversation.debugItems.lazy.compactMap { item in
+            if case .tool(let call) = item.content { call.subagents.first { $0.id == agent }?.status } else { nil }
+        }.first
+    }
+
+    /// It worked in a process nobody here is connected to, and the session itself did not change.
+    @Test func agentsTheHistoryCallsRunningAreSettledWhenTheyEnd() async {
+        let page = TranscriptController()
+        provider.agentStatuses = ["a": .running]
+        let conversation = await watching(page)
+        await eventually { provider.agentQueries.count > 3 }
+        #expect(conversation.subagents.runningCount == 1)
+        #expect(recordedStatus(of: "a", in: conversation) == .running)
+
+        // Continuing the session connects to a process that does not know the agent.
+        conversation.submit(UserInput(text: "one"))
+        await eventually { provider.live.first?.sent == ["one"] }
+        #expect(conversation.subagents.runningCount == 1)
+
+        provider.agentStatuses = ["a": .completed]
+        await eventually { conversation.subagents.runningCount == 0 }
+        #expect(!conversation.subagents.isRunning("a"))
+        #expect(recordedStatus(of: "a", in: conversation) == .completed)
+        #expect(provider.historyCount == 1)
+        // Nothing is left to ask about.
+        await settle()
+        let count = provider.agentQueries.count
+        await settle()
+        #expect(provider.agentQueries.count == count)
+    }
+
+    @Test func agentsStayRunningWhileTheClientKnowsNothing() async {
+        let page = TranscriptController()
+        let conversation = await watching(page)
+        await eventually { provider.agentQueries.count > 3 }
+        #expect(conversation.subagents.runningCount == 1)
+    }
+
+    @Test func clientsThatCannotTellAreAskedOnce() async {
+        let page = TranscriptController()
+        provider.agentStatuses = nil
+        let conversation = await watching(page)
+        await settle()
+        #expect(provider.agentQueries.count == 1)
+        #expect(conversation.subagents.runningCount == 1)
+    }
+
+    /// What the client has on record may lag behind.
+    @Test func agentsOfTheLiveSessionAreLeftToIt() async {
+        let page = TranscriptController()
+        provider.agentStatuses = ["a": .completed, "b": .completed]
+        let conversation = await watching(page)
+        await eventually { conversation.subagents.runningCount == 0 }
+        conversation.submit(UserInput(text: "one"))
+        await eventually { provider.live.first?.sent == ["one"] }
+        provider.live[0].report(agent: "b", .running)
+        await eventually { conversation.subagents.runningCount == 1 }
+        await settle()
+        #expect(conversation.subagents.isRunning("b"))
+        #expect(provider.agentQueries.allSatisfy { $0 == ["a"] })
+    }
+
+    @Test func hiddenConversationsAskWhenTheyAreShownAgain() async {
+        let page = TranscriptController()
+        provider.agentStatuses = ["a": .running]
+        let conversation = await watching(page)
+        await eventually { !provider.agentQueries.isEmpty }
+        conversation.detach()
+        await settle()
+        let count = provider.agentQueries.count
+        provider.agentStatuses = ["a": .cancelled]
+        await settle()
+        #expect(provider.agentQueries.count == count)
+        #expect(conversation.subagents.runningCount == 1)
+
+        conversation.subagents.attach(page, directory: "/tmp")
+        await eventually { conversation.subagents.runningCount == 0 }
+        #expect(conversation.subagents.agent("a")?.status == .cancelled)
+    }
+
+    /// The new process never hears of the agents of the one it replaces.
+    @Test func agentsEndWithASessionThatIsReplaced() async {
+        let (conversation, session) = await running()
+        session.report(agent: "a", .running)
+        session.finishTurn()
+        await eventually { !conversation.isRunning && conversation.subagents.runningCount == 1 }
+        provider.changed = .now + 60
+        conversation.submit(UserInput(text: "two"))
+        await eventually { provider.live.last?.sent == ["two"] }
+        #expect(session.isClosed)
+        provider.live[1].finishTurn()
+        await eventually { !conversation.isBusy }
+        #expect(conversation.subagents.runningCount == 0)
     }
 
     @Test func endOfTheProcessSettlesEverything() async {

@@ -150,10 +150,31 @@ public final class AntigravityProvider: AgentProvider {
             )
             let matches = recordSubagents(replay.builder, of: record.conversationID, in: store)
             let items = replay.builder.finish(
-                subagents: matches.mapValues(ToolCall.Status.init(subagent:)), isRunning: record.isRunning
+                subagents: matches.mapValues(ToolCall.Status.init(subagent:)),
+                isRunning: !ToolCall.Status(subagent: record).isFinished
             )
             return SessionHistory(items: [prompt] + items, contextUsage: replay.contextUsage)
         }
+    }
+
+    public func subagentStatuses(
+        _ ids: Set<Subagent.ID>, of session: SessionSummary
+    ) async -> [Subagent.ID: ToolCall.Status]? {
+        let callers = Set(ids.compactMap { SubagentID.parse($0)?.conversation })
+        // A new provider instance has not seen the calls. Those of a sub-conversation are known as soon as
+        // its transcript is shown; loading it just for this could disturb a working agent.
+        if callers.contains(session.key.id), !subagents.isComplete(session.key.id) {
+            guard (try? await history(of: session)) != nil else { return nil }
+        }
+        var statuses: [Subagent.ID: ToolCall.Status] = [:]
+        for caller in callers where subagents.isComplete(caller) {
+            let records = index.subagents(of: caller, in: index.store(of: caller))
+            for (callID, record) in SubagentID.match(subagents.calls(of: caller), with: records) {
+                let id = SubagentID.make(conversation: caller, toolCallID: callID)
+                if ids.contains(id) { statuses[id] = .init(subagent: record) }
+            }
+        }
+        return statuses
     }
 
     /// Runs `load`, or waits for the run under the same key that is already going on.

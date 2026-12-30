@@ -30,6 +30,11 @@ final class SubagentPanel {
     @ObservationIgnored private var transcripts: [Subagent.ID: TranscriptBuffer] = [:]
     /// Set by the conversation: reads what the client has recorded so far.
     @ObservationIgnored var loadHistory: ((Subagent.ID) async throws -> [TranscriptItem])?
+    /// Set by the conversation: settles agents that have ended without the live session saying so.
+    /// Returns whether there are others to keep an eye on.
+    @ObservationIgnored var checkAgents: (() async -> Bool)?
+    @ObservationIgnored var checkInterval = Duration.seconds(2)
+    @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private weak var view: TranscriptController?
     @ObservationIgnored private var directory: String?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -38,6 +43,9 @@ final class SubagentPanel {
     func agent(_ id: Subagent.ID) -> Subagent? { known[id] }
 
     func isRunning(_ id: Subagent.ID) -> Bool { known[id].map { !$0.status.isFinished } ?? false }
+
+    /// Includes nested agents.
+    var running: Set<Subagent.ID> { Set(known.values.lazy.filter { !$0.status.isFinished }.map(\.id)) }
 
     // MARK: Input from the session
 
@@ -61,6 +69,32 @@ final class SubagentPanel {
             }
         }
         if let id = path.last, call.subagents.contains(where: { $0.id == id }) { updateRunningIndicator() }
+        watchAgents()
+    }
+
+    /// Takes over what the client says about agents, also in the transcripts that mention them.
+    func update(_ statuses: [Subagent.ID: ToolCall.Status]) {
+        for (id, status) in statuses { known[id]?.status = status }
+        agents = agents.map { known[$0.id] ?? $0 }
+        for (id, transcript) in transcripts {
+            for item in transcript.items.compactMap({ $0.updatingSubagents(statuses) }) {
+                transcripts[id]?.upsert(item)
+                if isPresented, path.last == id { view?.upsert(item) }
+            }
+        }
+        updateRunningIndicator()
+    }
+
+    /// The live session only reports on agents it started itself. Those that the history calls running
+    /// are looked up while the conversation is visible, until none is left.
+    private func watchAgents() {
+        guard checkTask == nil, view != nil, !running.isEmpty else { return }
+        checkTask = Task { [weak self] in
+            while let check = self?.checkAgents, await check() {
+                guard let interval = self?.checkInterval, (try? await Task.sleep(for: interval)) != nil else { return }
+            }
+            if !Task.isCancelled { self?.checkTask = nil }
+        }
     }
 
     func receive(_ event: AgentEvent, from id: Subagent.ID) {
@@ -115,10 +149,13 @@ final class SubagentPanel {
         self.view = view
         self.directory = directory
         load()
+        watchAgents()
     }
 
     func detach() {
         loadTask?.cancel()
+        checkTask?.cancel()
+        checkTask = nil
         view = nil
     }
 
@@ -187,5 +224,18 @@ final class SubagentPanel {
     private func updateRunningIndicator() {
         guard let id = path.last, !isRunning(id) else { return }
         view?.setRunning(since: nil)
+    }
+}
+
+extension TranscriptItem {
+    /// The item with the new states of the agents it mentions; `nil` when that changes nothing.
+    func updatingSubagents(_ statuses: [Subagent.ID: ToolCall.Status]) -> TranscriptItem? {
+        guard case .tool(var call) = content else { return nil }
+        for index in call.subagents.indices {
+            if let status = statuses[call.subagents[index].id] { call.subagents[index].status = status }
+        }
+        var item = self
+        item.content = .tool(call)
+        return item == self ? nil : item
     }
 }

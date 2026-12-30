@@ -13,6 +13,9 @@ final class StubProvider: AgentProvider {
     nonisolated let id: ProviderID
     var summaries: [SessionSummary] = []
     var history: () async throws -> SessionHistory = { SessionHistory(items: []) }
+    /// What the client records about sub-agents, when asked for them.
+    var agentStatuses: [Subagent.ID: ToolCall.Status]? = [:]
+    private(set) var agentQueries: [Set<Subagent.ID>] = []
     /// When somebody else last wrote to any of the sessions.
     var changed: Date? = .distantPast
     /// Holds `startSession` back while closed.
@@ -39,6 +42,13 @@ final class StubProvider: AgentProvider {
     func history(of session: SessionSummary) async throws -> SessionHistory {
         historyCount += 1
         return try await history()
+    }
+
+    func subagentStatuses(
+        _ ids: Set<Subagent.ID>, of session: SessionSummary
+    ) async -> [Subagent.ID: ToolCall.Status]? {
+        agentQueries.append(ids)
+        return agentStatuses?.filter { ids.contains($0.key) }
     }
 
     func startSession(_ configuration: SessionConfiguration) async throws -> any AgentSession {

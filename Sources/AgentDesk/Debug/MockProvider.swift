@@ -63,8 +63,20 @@ nonisolated final class MockProvider: AgentProvider {
 
     func history(of session: SessionSummary) async throws -> SessionHistory {
         try await Task.sleep(for: .milliseconds(150))
-        return SessionHistory(items: MockTranscript.items, contextUsage: MockTranscript.usage)
+        var items = MockTranscript.items
+        if id == .antigravity { items.append(MockTranscript.leftBehind) }
+        return SessionHistory(items: items, contextUsage: MockTranscript.usage)
     }
+
+    /// The agent the history calls running ends a while after the app was started.
+    func subagentStatuses(
+        _ ids: Set<Subagent.ID>, of session: SessionSummary
+    ) async -> [Subagent.ID: ToolCall.Status]? {
+        guard ids.contains("sub-left") else { return nil }
+        return ["sub-left": Self.launch.duration(to: .now) < .seconds(25) ? .running : .completed]
+    }
+
+    private static let launch = ContinuousClock.now
 
     func subagentHistory(_ id: Subagent.ID, of session: SessionSummary) async throws -> SessionHistory {
         try await Task.sleep(for: .milliseconds(150))
@@ -362,6 +374,12 @@ nonisolated enum MockTranscript {
                 """))),
         ]
     }
+
+    /// Works in a process that no session here is connected to.
+    static let leftBehind = TranscriptItem(id: "g2", content: .tool(ToolCall(
+        kind: .agent, name: "Agent", title: "盲测", status: .completed,
+        subagents: [Subagent(id: "sub-left", title: "在另一个进程里运行的盲测", status: .running)]
+    )))
 
     static let items: [TranscriptItem] = {
         let start = Date.now.addingTimeInterval(-3_600)
