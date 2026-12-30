@@ -165,6 +165,22 @@ code[data-kind] {
   margin-top: calc(8 * var(--gap));
 }
 
+/* Who has sent the message, if not the user. */
+.origin {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 80%;
+  font-size: calc(12.5 * var(--px));
+  color: var(--muted);
+}
+
+.origin span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .attachments {
   display: flex;
   flex-wrap: wrap;

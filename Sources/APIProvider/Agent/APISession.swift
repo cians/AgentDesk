@@ -35,6 +35,7 @@ actor APISession: AgentSession {
 
     private let continuation: AsyncStream<AgentEvent>.Continuation
     private let services: Services
+    private let hostTools: HostTools?
     /// As the app gave it, and resolved for permission checks.
     private let directory: String
     private var record: SessionRecord
@@ -64,10 +65,11 @@ actor APISession: AgentSession {
     private var hasOverflowed = false
     private var hasReportedSaveFailure = false
 
-    init(record: SessionRecord, services: Services) {
+    init(record: SessionRecord, services: Services, hostTools: HostTools? = nil) {
         key = SessionKey(.api, record.id)
         (events, continuation) = AsyncStream.makeStream()
         self.services = services
+        self.hostTools = hostTools
         self.record = record
         directory = record.directory
         transcript = TranscriptBuffer(record.items)
@@ -184,8 +186,11 @@ actor APISession: AgentSession {
     /// Requests replies and runs their tools until the model answers without calling any.
     private func converse(with target: Target, settings: TurnSettings) async throws {
         let tools = target.model.supportsTools ? ToolName.offered(in: settings.permissionMode) : []
+        let hostTools = target.model.supportsTools
+            ? (hostTools?.tools ?? []).filter { $0.isReadOnly || settings.permissionMode != .plan } : []
         let system = SystemPrompt.make(
-            directory: directory, date: .now, mode: settings.permissionMode, tools: tools
+            directory: directory, date: .now, mode: settings.permissionMode,
+            tools: tools.map(\.rawValue) + hostTools.map(\.name)
         )
         let effort = settings.effort.flatMap { effort in
             target.model.supportsReasoningEffort && Self.efforts.contains(effort) ? effort : nil
@@ -200,7 +205,9 @@ actor APISession: AgentSession {
                 model: target.model.id,
                 system: system,
                 messages: target.model.supportsTools ? history : history.describingToolCallsAsText(),
-                tools: tools.map(\.definition),
+                tools: tools.map(\.definition) + hostTools.map {
+                    ToolDefinition(name: $0.name, description: $0.description, parameters: $0.parameters)
+                },
                 effort: effort,
                 supportsImages: target.model.supportsImages,
                 compatibility: compatibility[target.modelID] ?? Compatibility()
@@ -421,6 +428,20 @@ actor APISession: AgentSession {
         let interrupted = ToolResult.interrupted(request).content
 
         if Task.isCancelled { return finish(.cancelled, interrupted, shown: "") }
+        if let hostTools, let tool = hostTools.tools.first(where: { $0.name == request.name }) {
+            guard tool.isReadOnly || mode != .plan, let input = request.input else {
+                return finish(.failed, "The tool is not available in plan mode, or its arguments are not a JSON object.")
+            }
+            call = ToolCall(
+                kind: .mcp, name: request.name, title: "AgentDesk · \(request.name)",
+                input: input.object?.isEmpty == false ? input.prettyText : nil
+            )
+            show(.running)
+            // It asks the user itself where that is necessary.
+            let result = await hostTools.call(request.name, input)
+            if Task.isCancelled { return finish(.cancelled, interrupted, shown: "") }
+            return finish(result.isError ? .failed : .completed, result.text)
+        }
         let invocation: ToolInvocation
         do {
             guard let tool = ToolName(rawValue: request.name), offered.contains(tool) else {

@@ -75,11 +75,11 @@ struct Harness {
 
     func start(
         _ mode: PermissionMode = .fullAccess, model: String? = "ep/model-a", resuming: String? = nil,
-        with provider: APIProvider? = nil
+        with provider: APIProvider? = nil, hostTools: HostTools? = nil
     ) async throws -> Run {
         let settings = TurnSettings(modelID: model, permissionMode: mode)
         let session = try await (provider ?? self.provider).startSession(
-            SessionConfiguration(directory: path, resuming: resuming, settings: settings)
+            SessionConfiguration(directory: path, resuming: resuming, settings: settings, hostTools: hostTools)
         )
         return Run(session: session, events: EventCollector(session.events), settings: settings)
     }

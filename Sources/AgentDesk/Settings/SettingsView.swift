@@ -35,6 +35,12 @@ private struct GeneralSettings: View {
                 }
             }
             Section {
+                Toggle(isOn: $app.allowsSessionTools) {
+                    Text("会话协作")
+                    Text("会话里的 Agent 可以读取其他会话，也可以新建、监控它们，并在你允许后代你回复、批准它们运行命令和修改文件。打开后对新连接的会话生效。")
+                }
+            }
+            Section {
                 Toggle(isOn: $app.showsAutomatedSessions) {
                     Text("显示自动化会话")
                     Text("由脚本、SDK 或评测任务在后台创建的会话。")

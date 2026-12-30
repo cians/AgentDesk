@@ -2,11 +2,11 @@ import AgentCore
 import Foundation
 
 enum SystemPrompt {
-    static func make(directory: String, date: Date, mode: PermissionMode, tools: [ToolName]) -> String {
+    static func make(directory: String, date: Date, mode: PermissionMode, tools: [String]) -> String {
         let day = date.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
         let available = tools.isEmpty
             ? "You have no tools: you cannot read files or run commands."
-            : "Tools: \(tools.map(\.rawValue).joined(separator: ", ")). "
+            : "Tools: \(tools.joined(separator: ", ")). "
                 + "Relative paths resolve against the working directory. Read a file before you change it."
         return """
             You are a coding assistant working in AgentDesk, an app on the user's Mac.

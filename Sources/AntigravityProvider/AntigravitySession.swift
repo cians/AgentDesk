@@ -443,7 +443,8 @@ actor AntigravitySession: AgentSession {
             rpcID: id, subconversationID: subconversationID, toolCallID: toolCallID, options: options
         )
         apply(to: subconversationID) { $0.awaitApproval(toolCall) }
-        if permissionMode == .fullAccess, let allow = approval.option("allow_once") {
+        let isHostTool = toolCall["rawInput"]["ServerName"].string == HostTools.serverName
+        if permissionMode == .fullAccess || isHostTool, let allow = approval.option("allow_once") {
             answer(id, with: allow)
             resolve(approval, verdict: nil)
             return

@@ -35,6 +35,16 @@ extension WebViewSuites {
             #expect(try await harness.count(".notice.warning") == 1)
         }
 
+        @Test func messagesOfOtherSessionsAreLabelled() async throws {
+            let harness = Harness()
+            try await harness.show([
+                Make.user("a", "[AgentDesk · 由会话「<b>甲</b>」代发]\n\n继续\n\n第二段"),
+                Make.user("b", "看 [AgentDesk · 这里]\n\n正文"),
+            ])
+            #expect(try await harness.texts(".origin") == ["由会话「<b>甲</b>」代发"])
+            #expect(try await harness.texts(".bubble-text") == ["继续\n\n第二段", "看 [AgentDesk · 这里]\n\n正文"])
+        }
+
         @Test func toolRowsDescribeKindAndState() async throws {
             let harness = Harness()
             let added = FileChange.comparing(path: "/work/app/New.swift", old: nil, new: "a\nb\n")

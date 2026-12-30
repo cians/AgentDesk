@@ -7,6 +7,9 @@ public struct ApprovalRequest: Identifiable, Sendable, Hashable {
         case fileChanges([FileChange])
         /// Any other tool; `input` is pretty-printed.
         case tool(name: String, input: String)
+        /// Something AgentDesk's own tools would do. Both texts are for the user; `name` completes
+        /// "允许…吗？".
+        case action(String, detail: String)
         /// The agent finished planning and asks to start working. Markdown.
         case plan(String)
         case questions([UserQuestion])

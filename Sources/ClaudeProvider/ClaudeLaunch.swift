@@ -3,7 +3,10 @@ import Foundation
 import ProcessKit
 
 /// Starts one `claude` process; tests substitute a scripted transport.
-typealias ClaudeTransportFactory = @Sendable (_ arguments: [String], _ directory: URL) async throws -> any LineTransport
+/// `environment` adds to the usual one.
+typealias ClaudeTransportFactory = @Sendable (
+    _ arguments: [String], _ environment: [String: String], _ directory: URL
+) async throws -> any LineTransport
 
 enum ClaudeLaunch {
     private static let streaming = [
@@ -13,7 +16,12 @@ enum ClaudeLaunch {
     /// For processes that only answer control requests and must leave no session behind.
     static let probeArguments = streaming + ["--no-session-persistence"]
 
-    static func sessionArguments(id: String, isResuming: Bool, settings: TurnSettings) -> [String] {
+    /// Carries the token of the host tools. Unlike the arguments, other users of this Mac cannot see it.
+    static let hostToolsTokenVariable = "AGENTDESK_TOOLS_TOKEN"
+
+    static func sessionArguments(
+        id: String, isResuming: Bool, settings: TurnSettings, hostTools: HostTools? = nil
+    ) -> [String] {
         var arguments = streaming + [
             "--include-partial-messages",
             // Without it the text and thinking of sub-agents are missing.
@@ -25,6 +33,19 @@ enum ClaudeLaunch {
             // Only makes `bypassPermissions` selectable later.
             "--allow-dangerously-skip-permissions",
         ]
+        if let hostTools {
+            let server: JSON = [
+                "type": "http", "url": hostTools.url.absoluteString,
+                "headers": ["Authorization": "Bearer ${\(hostToolsTokenVariable)}"] as JSON,
+                // Without it calls are given up after some minutes. Milliseconds.
+                "timeout": Int(HostTools.timeout.components.seconds) * 1_000,
+            ]
+            let configuration: JSON = ["mcpServers": [HostTools.serverName: server] as JSON]
+            // Both options take any number of values, so another option has to follow.
+            arguments += [
+                "--mcp-config", configuration.text, "--allowedTools", "mcp__\(HostTools.serverName)",
+            ]
+        }
         if let model = settings.modelID { arguments += ["--model", model] }
         if let effort = settings.effort { arguments += ["--effort", effort.rawValue] }
         arguments += [isResuming ? "--resume" : "--session-id", id]
@@ -52,13 +73,13 @@ enum ClaudeLaunch {
     }
 
     static func processFactory(executablePath: String?) -> ClaudeTransportFactory {
-        { arguments, directory in
+        { arguments, additions, directory in
             guard let executable = await ExecutableLocator.locate("claude", override: executablePath) else {
                 throw AgentError.notInstalled(.claude)
             }
             let process = LineProcess(
                 executable: executable, arguments: arguments,
-                environment: await environment(), directory: directory
+                environment: await environment().merging(additions) { _, new in new }, directory: directory
             )
             do {
                 try process.start()

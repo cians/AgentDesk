@@ -126,6 +126,7 @@ public final class CodexProvider: AgentProvider {
             "approvalPolicy": permissions.approvalPolicy,
             "approvalsReviewer": permissions.approvalsReviewer,
             "sandbox": permissions.sandbox,
+            "config": configuration.hostTools.map(Self.threadConfiguration),
         ]
         func session(_ threadID: String) -> CodexSession {
             CodexSession(
@@ -168,6 +169,18 @@ public final class CodexProvider: AgentProvider {
     }
 
     // MARK: Private
+
+    /// Overrides for one thread; the user's `config.toml` keeps its other servers.
+    private static func threadConfiguration(for hostTools: HostTools) -> JSON {
+        let server: JSON = [
+            "url": hostTools.url.absoluteString,
+            "http_headers": ["Authorization": "Bearer \(hostTools.token)"] as JSON,
+            "tool_timeout_sec": Int(HostTools.timeout.components.seconds),
+            // The tools ask the user themselves.
+            "default_tools_approval_mode": "approve",
+        ]
+        return ["mcp_servers.\(HostTools.serverName)": server]
+    }
 
     /// A thread that was let go a moment ago may still be closing, which takes a fraction of a second.
     private func resume(_ params: JSON, on connection: CodexConnection) async throws -> JSON {

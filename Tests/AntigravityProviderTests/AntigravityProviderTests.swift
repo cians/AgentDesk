@@ -291,6 +291,46 @@ private let recordedID = "9903f99a-8676-41b8-91d5-45726c381de1"
         #expect(!run.transport.sent.contains { $0["method"].string == "session/set_config_option" })
     }
 
+    @Test func hostToolsAreAnMCPServerThatNeedsNoApproval() async throws {
+        let gemini = try GeminiDirectory()
+        let agy = FakeAgy()
+        let provider = agy.provider(gemini)
+        let settings = TurnSettings(permissionMode: .ask)
+        let tools = HostTools(tools: [], url: URL(string: "http://127.0.0.1:9/mcp")!, token: "t") { _, _ in
+            HostToolResult("")
+        }
+        let session = try await provider.startSession(
+            SessionConfiguration(directory: gemini.workspace, settings: settings, hostTools: tools)
+        )
+        let events = EventCollector(session.events)
+        // Reading the history loads the session again, which must not take the tools away.
+        _ = try await provider.history(of: SessionSummary(key: session.key, title: "", updatedAt: .now))
+        let transport = try agy.transport()
+        for method in ["session/new", "session/load"] {
+            let request = try #require(transport.sent.first { $0["method"].string == method })
+            let server = request["params"]["mcpServers"][0]
+            #expect(server["type"].string == "http" && server["name"].string == "agentdesk")
+            #expect(server["url"].string == "http://127.0.0.1:9/mcp")
+            #expect(server["headers"][0]["value"].string == "Bearer t")
+        }
+
+        try await session.send(UserInput(text: "go"), settings: settings)
+        _ = try await prompt(on: transport)
+        func ask(_ id: String, server: String) {
+            transport.emit(permission(session.key.id, requestID: id, toolCall: [
+                "toolCallId": JSON("call-" + id), "name": "call_mcp_tool", "kind": "execute", "status": "pending",
+                "rawInput": ["ServerName": server, "ToolName": "list_sessions"] as JSON,
+            ]))
+        }
+        ask("ours", server: "agentdesk")
+        ask("other", server: "docs")
+        _ = try await events.approval()
+        #expect(await events.approvals.count == 1)
+        let reply = try #require(await transport.waitForSent { $0["id"].string == "ours" })
+        #expect(reply["result"]["outcome"]["optionId"].string == "allow")
+        await provider.shutdown()
+    }
+
     @Test func allowForSessionUsesAllowAlways() async throws {
         let run = try await start()
         _ = try await prompt(on: run.transport)

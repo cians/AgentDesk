@@ -12,7 +12,7 @@ final class Harness: Sendable {
     private let launches: Launches
 
     private final class Launches: Sendable {
-        let made = Mutex<[(arguments: [String], transport: ScriptedTransport)]>([])
+        let made = Mutex<[(arguments: [String], environment: [String: String], transport: ScriptedTransport)]>([])
     }
 
     /// - Parameter onSend: Sees every message first; return `true` to suppress the default answer.
@@ -27,14 +27,14 @@ final class Harness: Sendable {
         let launches = Launches()
         self.directory = directory
         self.launches = launches
-        provider = ClaudeProvider(projectsDirectory: directory, interruptTimeout: interruptTimeout) { arguments, _ in
+        provider = ClaudeProvider(projectsDirectory: directory, interruptTimeout: interruptTimeout) { arguments, environment, _ in
             let transport = ScriptedTransport { message, transport in
                 if onSend?(message, transport) == true { return }
                 guard message["type"].string == "control_request" else { return }
                 let isInitialize = message["request"]["subtype"].string == "initialize"
                 transport.emit(Script.success(message, isInitialize ? initialization : [:]))
             }
-            launches.made.withLock { $0.append((arguments, transport)) }
+            launches.made.withLock { $0.append((arguments, environment, transport)) }
             return transport
         }
     }
@@ -45,12 +45,13 @@ final class Harness: Sendable {
 
     var transport: ScriptedTransport { launches.made.withLock { $0.last!.transport } }
     var arguments: [String] { launches.made.withLock { $0.last!.arguments } }
+    var environment: [String: String] { launches.made.withLock { $0.last!.environment } }
 
     func start(
-        resuming: String? = nil, settings: TurnSettings = TurnSettings()
+        resuming: String? = nil, settings: TurnSettings = TurnSettings(), hostTools: HostTools? = nil
     ) async throws -> (any AgentSession, EventCollector) {
         let session = try await provider.startSession(SessionConfiguration(
-            directory: directory.path, resuming: resuming, settings: settings
+            directory: directory.path, resuming: resuming, settings: settings, hostTools: hostTools
         ))
         return (session, EventCollector(session.events))
     }

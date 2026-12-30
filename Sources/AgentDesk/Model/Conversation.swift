@@ -41,6 +41,21 @@ final class Conversation: Identifiable {
     let subagents = SubagentPanel()
     let documents = DocumentPanel()
 
+    /// The session whose agent started this one; `nil` when the user did.
+    @ObservationIgnored var creator: SessionKey?
+    /// What the agent may still do in other sessions before the user has to say something.
+    @ObservationIgnored var budget = ActionBudget()
+    /// Provides AgentDesk's own tools for a session that is about to be connected.
+    @ObservationIgnored var makeHostTools: (() async -> HostTools?)?
+    /// Questions of the host tools, which the client knows nothing about.
+    @ObservationIgnored private var ownApprovals: [String: CheckedContinuation<ApprovalDecision?, Never>] = [:]
+    /// The permission mode the client was last told.
+    @ObservationIgnored private var appliedMode: PermissionMode?
+    /// Why the last message did not reach the client.
+    @ObservationIgnored private var sendFailure: AgentError?
+    /// The latest messages another front end has added, as far as it was noticed.
+    @ObservationIgnored private var lastForeignChange: Date?
+
     /// How the client knows the session; `nil` until it has created one.
     private var summary: SessionSummary?
     /// Agents of the live session that have not reported back. The history may call others running
@@ -63,7 +78,7 @@ final class Conversation: Identifiable {
         case commandsChanged([SlashCommand])
         case turnStarted
         case turnFinished(TurnResult)
-        case approvalRequested
+        case approvalRequested(ApprovalRequest)
         /// The provider passed to `use(_:)` has taken over.
         case agentReplaced
     }
@@ -164,6 +179,7 @@ final class Conversation: Identifiable {
         contextUsage = history.contextUsage
         plan = Self.openPlan(in: history.items)
         upToDate = change
+        lastForeignChange = change
     }
 
     private static func openPlan(in items: [TranscriptItem]) -> Plan? {
@@ -182,6 +198,13 @@ final class Conversation: Identifiable {
         guard let summary, let upToDate, let change = await agent.lastChange(of: summary), change > upToDate
         else { return nil }
         return change
+    }
+
+    /// When another front end last added something, unless the session was continued here since.
+    func foreignChange() async -> Date? {
+        if let change = await changeMadeElsewhere() { return change }
+        guard let lastForeignChange, !isRunning, upToDate == lastForeignChange else { return nil }
+        return lastForeignChange
     }
 
     /// Shows what another front end has added to the session, if anything.
@@ -221,6 +244,8 @@ final class Conversation: Identifiable {
         showTranscript()
     }
 
+    var items: [TranscriptItem] { transcript.items }
+
     // MARK: Transcript view
 
     func attach(_ view: TranscriptController) {
@@ -255,10 +280,29 @@ final class Conversation: Identifiable {
 
     /// Sends the message, or queues it while a turn is running or the history is not there yet.
     func submit(_ input: UserInput) {
+        noteAuthor(of: input)
         guard isRunning || phase != .ready else { return start(input) }
         queue.append(input)
         // Without its history a session cannot be continued sensibly, so try to read it again.
         if case .failed = phase { Task { await loadHistory() } }
+    }
+
+    /// Sends a message that is not the user's.
+    /// - Returns: `false` when it has to wait in the queue. Throws when the client did not get it.
+    func deliver(_ input: UserInput) async throws -> Bool {
+        guard !isRunning, phase == .ready else {
+            submit(input)
+            return false
+        }
+        start(input)
+        await turnTask?.value
+        if let sendFailure { throw sendFailure }
+        return true
+    }
+
+    /// The user has seen what the agent did, so it may go on.
+    private func noteAuthor(of input: UserInput) {
+        if input.author == .user { budget = ActionBudget() }
     }
 
     var canSteer: Bool { isRunning && isConnected && !isStopRequested }
@@ -266,6 +310,7 @@ final class Conversation: Identifiable {
     /// Gives the message to the running turn instead of letting it wait for the end.
     func steer(_ input: UserInput) {
         guard canSteer, let session else { return submit(input) }
+        noteAuthor(of: input)
         let steer = Steer(input: input)
         steers.append(steer)
         Task {
@@ -300,16 +345,16 @@ final class Conversation: Identifiable {
         if !isRunning, !queue.isEmpty { start(queue.removeFirst()) }
     }
 
-    /// Messages that will not be sent are still the user's text.
+    /// Messages that will not be sent are still the user's text. Those of other sessions are dropped.
     private func returnQueueToDraft() {
-        draft.prepend(queue)
+        draft.prepend(queue.byUser)
         queue.removeAll()
     }
 
     /// Everything written here that no client has received.
     var unsent: Draft {
         var unsent = draft
-        unsent.prepend([firstInput].compactMap(\.self) + steers.map(\.input) + queue)
+        unsent.prepend(([firstInput].compactMap(\.self) + steers.map(\.input) + queue).byUser)
         return unsent
     }
 
@@ -328,6 +373,8 @@ final class Conversation: Identifiable {
         add(message)
         plan = nil
         isStopRequested = false
+        sendFailure = nil
+        appliedMode = settings.permissionMode
         if key == nil { firstInput = input }
         beginTurn(at: now)
         view?.scrollToBottom()
@@ -342,8 +389,9 @@ final class Conversation: Identifiable {
             } catch {
                 let status: TurnSummary.Status = Task.isCancelled ? .interrupted : .failed
                 let failure = AgentError(error)
+                sendFailure = failure
                 // The client never saw it, e.g. because the session is open elsewhere.
-                if status == .failed, key != nil, session == nil { draft.prepend([input]) }
+                if status == .failed, key != nil, session == nil { draft.prepend([input].byUser) }
                 add(TranscriptItem(
                     id: "end:\(UUID().uuidString)", timestamp: .now, content: .turnEnd(TurnSummary(status: status))
                 ))
@@ -370,6 +418,7 @@ final class Conversation: Identifiable {
 
     func respond(to request: ApprovalRequest, with decision: ApprovalDecision) {
         approvals.removeAll { $0.id == request.id }
+        if let waiter = ownApprovals.removeValue(forKey: request.id) { return waiter.resume(returning: decision) }
         if case .plan = request.subject {
             // The client leaves plan mode when the plan is accepted; follow it.
             switch decision {
@@ -377,8 +426,62 @@ final class Conversation: Identifiable {
             case .allowForSession: settings.permissionMode = .acceptEdits
             case .deny, .answers: break
             }
+            appliedMode = settings.permissionMode
         }
         Task { [session] in await session?.respond(to: request.id, with: decision) }
+    }
+
+    /// Asks the user on behalf of a host tool.
+    /// - Returns: `nil` when the question was withdrawn, e.g. because the turn was stopped.
+    func ask(_ request: ApprovalRequest) async -> ApprovalDecision? {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waiter in
+                guard !Task.isCancelled, isRunning, !isClosed else { return waiter.resume(returning: nil) }
+                ownApprovals[request.id] = waiter
+                approvals.append(request)
+                onChange?(.approvalRequested(request))
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.approvals.removeAll { $0.id == request.id }
+                self.settleOwnApprovals()
+            }
+        }
+    }
+
+    /// Whoever waits for an answer that can no longer come has to know.
+    private func settleOwnApprovals() {
+        for id in Array(ownApprovals.keys) where !approvals.contains(where: { $0.id == id }) {
+            ownApprovals.removeValue(forKey: id)?.resume(returning: nil)
+        }
+    }
+
+    /// Decides in the name of the session called `title`, and leaves a trace of it.
+    func decide(_ request: ApprovalRequest, _ decision: ApprovalDecision, by title: String) {
+        let subject = switch request.subject {
+        case .command(let command, _): "运行命令：\(command.asSessionTitle(limit: 200))"
+        case .fileChanges(let changes): "修改文件：\(changes.map(\.path.abbreviatingHome).joined(separator: "、"))"
+        default: ""
+        }
+        let verb = if case .allow = decision { "批准" } else { "拒绝" }
+        addNotice(.info, "由会话「\(title)」代为\(verb)\(subject)")
+        respond(to: request, with: decision)
+    }
+
+    /// Answers the agent's questions in the name of the session called `title`.
+    func answer(_ request: ApprovalRequest, _ answers: [String: [String]], by title: String) {
+        let lines = answers.sorted { $0.key < $1.key }.map { "\($0.value.joined(separator: "、"))" }
+        addNotice(.info, "由会话「\(title)」代为回答：\(lines.joined(separator: "；"))")
+        respond(to: request, with: .answers(answers))
+    }
+
+    /// How much the agent may do right now. A change by the user counts from the next turn on, but
+    /// less than before counts at once.
+    var grantedMode: PermissionMode { min(appliedMode ?? settings.permissionMode, settings.permissionMode) }
+
+    /// How much whoever gives this session a message can make it do.
+    var reachableMode: PermissionMode {
+        isRunning ? max(appliedMode ?? settings.permissionMode, settings.permissionMode) : settings.permissionMode
     }
 
     private func finishTurn(_ result: TurnResult) {
@@ -392,12 +495,13 @@ final class Conversation: Identifiable {
         if isConnected { upToDate = lastActivity + 5 }
         // Background agents keep working, and asking, after the turn.
         approvals.removeAll { $0.subagentID.map { subagents.isRunning($0) } != true }
+        settleOwnApprovals()
         view?.setRunning(since: nil)
         onChange?(.turnFinished(result))
         adoptNextAgentIfIdle()
         let missed = steers.map(\.input)
         steers.removeAll()
-        if result.status == .interrupted { draft.prepend(missed) } else { queue = missed + queue }
+        if result.status == .interrupted { draft.prepend(missed.byUser) } else { queue = missed + queue }
         // Stopping empties the queue, so whatever is in it after an interruption was meant to follow.
         if result.status == .failed { returnQueueToDraft() } else { startNextInQueue() }
         unlockIfAway()
@@ -421,7 +525,9 @@ final class Conversation: Identifiable {
 
     private func connect() async throws -> any AgentSession {
         if let session { return session }
-        let configuration = SessionConfiguration(directory: directory, resuming: key?.id, settings: settings)
+        let configuration = SessionConfiguration(
+            directory: directory, resuming: key?.id, settings: settings, hostTools: await makeHostTools?()
+        )
         let created = try await agent.startSession(configuration)
         if isClosed {
             await created.close()
@@ -462,6 +568,8 @@ final class Conversation: Identifiable {
         queue.removeAll()
         steers.removeAll()
         turnTask?.cancel()
+        approvals.removeAll()
+        settleOwnApprovals()
         guard let session else { return }
         self.session = nil
         await session.interrupt()
@@ -493,6 +601,7 @@ final class Conversation: Identifiable {
         session = nil
         // Nobody is left to answer or to finish the background work.
         approvals.removeAll()
+        settleOwnApprovals()
         stopSubagents()
         // Normally the session reports the end of the turn before it goes away.
         if isRunning { finishTurn(TurnResult(status: .failed, error: .processExited(provider, detail: nil))) }
@@ -535,7 +644,7 @@ final class Conversation: Identifiable {
                 approvals[index] = request
             } else {
                 approvals.append(request)
-                onChange?(.approvalRequested)
+                onChange?(.approvalRequested(request))
             }
         case .approvalResolved(let id):
             approvals.removeAll { $0.id == id }
@@ -565,6 +674,10 @@ final class Conversation: Identifiable {
         guard let session, let usage = await session.contextUsage() else { return }
         contextUsage = usage
     }
+}
+
+extension [UserInput] {
+    fileprivate var byUser: [UserInput] { filter { $0.author == .user } }
 }
 
 #if DEBUG

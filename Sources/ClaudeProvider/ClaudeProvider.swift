@@ -101,10 +101,13 @@ public final class ClaudeProvider: AgentProvider {
 
         let sessionID = configuration.resuming ?? UUID().uuidString.lowercased()
         let arguments = ClaudeLaunch.sessionArguments(
-            id: sessionID, isResuming: configuration.resuming != nil, settings: configuration.settings
+            id: sessionID, isResuming: configuration.resuming != nil, settings: configuration.settings,
+            hostTools: configuration.hostTools
         )
+        let environment = configuration.hostTools.map { [ClaudeLaunch.hostToolsTokenVariable: $0.token] } ?? [:]
         let (connection, initialization) = try await connect(
-            arguments: arguments, directory: URL(filePath: configuration.directory, directoryHint: .isDirectory)
+            arguments: arguments, environment: environment,
+            directory: URL(filePath: configuration.directory, directoryHint: .isDirectory)
         )
         let token = UUID()
         let session = ClaudeSession(
@@ -139,8 +142,10 @@ public final class ClaudeProvider: AgentProvider {
     }
 
     /// Starts a process and performs the handshake.
-    private func connect(arguments: [String], directory: URL) async throws -> (ClaudeConnection, JSON) {
-        let connection = ClaudeConnection(transport: try await launch(arguments, directory))
+    private func connect(
+        arguments: [String], environment: [String: String] = [:], directory: URL
+    ) async throws -> (ClaudeConnection, JSON) {
+        let connection = ClaudeConnection(transport: try await launch(arguments, environment, directory))
         do {
             return (connection, try await connection.request(["subtype": "initialize"]))
         } catch {

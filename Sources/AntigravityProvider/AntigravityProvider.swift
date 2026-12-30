@@ -208,10 +208,13 @@ public final class AntigravityProvider: AgentProvider {
         _ conversationID: String, store: AntigravityStore, on connection: ACPConnection, directory: String?,
         mayClose: Bool
     ) async throws -> (builder: HistoryBuilder, contextUsage: ContextUsage?) {
-        // Loading moves a session to the given directory, so a live one must keep its own.
+        // Loading moves a session to the given directory, so a live one must keep its own. The same
+        // goes for its MCP servers.
         let cwd = await connection.liveDirectory(of: conversationID)
             ?? directory.flatMap { Self.isDirectory($0) ? $0 : nil }
             ?? FileManager.default.temporaryDirectory.path(percentEncoded: false)
+
+        let servers = await connection.liveServers(of: conversationID) ?? []
 
         let inbox = await connection.beginReplay(conversationID, directory: cwd)
         func deadline(_ timeout: Duration) -> Task<Void, Never> {
@@ -227,7 +230,7 @@ public final class AntigravityProvider: AgentProvider {
         var isLoaded = false
         do {
             try await connection.submit(
-                "session/load", ["sessionId": conversationID, "cwd": cwd, "mcpServers": [] as JSON],
+                "session/load", ["sessionId": conversationID, "cwd": cwd, "mcpServers": servers],
                 tag: inbox.id.uuidString, replyingTo: inbox
             )
             messages: for await message in inbox.messages {
@@ -276,6 +279,7 @@ public final class AntigravityProvider: AgentProvider {
         let result: JSON
         var baseline: ContextBaseline?
         var store = AntigravityStore.cli
+        let servers = configuration.hostTools.map(Self.mcpServers) ?? []
         if let sessionID = configuration.resuming {
             store = index.store(of: sessionID)
             // New calls can only be matched to their agents when the earlier ones are known.
@@ -285,10 +289,10 @@ public final class AntigravityProvider: AgentProvider {
                 ))
             }
             connection = try await self.connection(for: sessionID, in: store)
-            inbox = await connection.attach(sessionID, directory: directory)
+            inbox = await connection.attach(sessionID, directory: directory, mcpServers: servers)
             do {
                 result = try await connection.call(
-                    "session/resume", ["sessionId": sessionID, "cwd": directory, "mcpServers": [] as JSON]
+                    "session/resume", ["sessionId": sessionID, "cwd": directory, "mcpServers": servers]
                 )
             } catch {
                 await connection.detach(inbox)
@@ -297,7 +301,7 @@ public final class AntigravityProvider: AgentProvider {
             baseline = ContextBaseline.read(from: store.transcriptLog(sessionID, in: index.gemini))
         } else {
             connection = try await server(store).connection()
-            (result, inbox) = try await connection.create(directory: directory)
+            (result, inbox) = try await connection.create(directory: directory, mcpServers: servers)
         }
 
         let session = AntigravitySession(
@@ -312,6 +316,13 @@ public final class AntigravityProvider: AgentProvider {
     public func shutdown() async {
         await cliServer.shutdown()
         await desktopServer.shutdown()
+    }
+
+    private static func mcpServers(for hostTools: HostTools) -> JSON {
+        [[
+            "type": "http", "name": HostTools.serverName, "url": hostTools.url.absoluteString,
+            "headers": [["name": "Authorization", "value": "Bearer \(hostTools.token)"] as JSON],
+        ] as JSON]
     }
 
     private static func isDirectory(_ path: String) -> Bool {

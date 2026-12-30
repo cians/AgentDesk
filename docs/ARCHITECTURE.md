@@ -4,6 +4,7 @@
 AgentDesk            SwiftUI app: sidebar, composer, model picker, approvals, settings
 ├─ SessionLibrary    grouping by project, user overlay (titles, pins, archive), persistence
 ├─ TranscriptUI      WKWebView transcript (Markdown, diffs, tool calls)
+├─ ToolServer        MCP server on the loopback interface for AgentDesk's own tools
 ├─ ClaudeProvider    claude -p, stream-json          one process per live session
 ├─ CodexProvider     codex app-server, JSON-RPC      one shared process
 ├─ AntigravityProvider  agy acp, JSON-RPC (ACP)      one shared process per app data directory
@@ -49,7 +50,7 @@ the queue and the live session. `Tests/AgentDeskTests` pins the rules down:
 - Other front ends may continue a session at any time. `AgentProvider.lastChange` tells when it was
   last written to; `Conversation` compares that when the user returns to the session or to the app,
   and before every message, and rereads the history if somebody else was faster. Nothing is polled, except
-  for agents that only the history calls running.
+  for sessions that are being watched (see below) and agents that only the history calls running.
 - A provider with `locksOpenSessions` (Codex) keeps others out while a session is live. Idle sessions
   are let go when the app loses the focus. Grants "for this session" end with that.
 - *Busy* means a running turn, an open approval or a working background agent. Only idle sessions
@@ -58,6 +59,37 @@ the queue and the live session. `Tests/AgentDeskTests` pins the rules down:
 - `Conversation.plan` is the to-do list shown above the composer: the latest since the user's last
   message, until the turn is over with every step done.
 - Events count only while their session is the conversation's current one.
+
+## Working with other sessions
+
+Agents can list, read, start, message, answer and watch other sessions (`SessionTools`). It does not
+matter which clients are involved, as everything happens between `Conversation`s.
+
+- `ToolServer` is an MCP server on 127.0.0.1. Every conversation registers when it connects and gets a
+  token of its own (`SessionConfiguration.hostTools`), which is how a call is traced to its session. Each
+  provider passes the server on in the client's own way, for this session only, and never through the
+  user's configuration files. The API provider calls the tools directly.
+- Clients let every call through. `SessionTools.authorize` asks instead, with an approval that belongs to
+  the app and not to the client (`Conversation.ask`), so the rules are the same for all of them.
+- Reading is free. Everything else follows the permission mode of the calling session: never in plan
+  mode, without a question with full access. "Auto" asks about sessions the agent did not start itself.
+  Allowing a watch allows the replies and the decisions on commands and file changes as well
+  (`Watch.mayApprove`).
+- An agent cannot message a session that may do more than its own, nor start one.
+- `respond_to_approval` decides one command or file change of another session at a time. It needs a
+  consent of the user even where "auto" would let other actions pass; otherwise an agent could have a
+  session it started do what its own client would have stopped. Plans, other tools, AgentDesk's own
+  questions and requests too long to be shown in full are left to the user (`SessionReport.decidable`).
+- A watcher ends its turn and is sent a message when the target finishes a turn, asks a question or
+  requests approval of a command or file change. The user is asked at the same time, and whoever answers
+  first decides. The watcher is not told when the user stops the target. Watches are not stored.
+- Watched sessions that another program works on are polled by `lastChange`. They
+  count as finished after some silence, as clients do not record that a turn is running.
+- `ActionBudget` (renewed by every message of the user, shared with the sessions an agent starts),
+  `wakeUpLimit` and the ban on watching in circles bound what happens unattended.
+- `UserInput.author` tells the user's messages from others. Those of others are dropped where the user's
+  return to the composer. Clients do not store it, so such messages start with `[AgentDesk · …]`, which
+  the transcript shows as a label.
 
 ## The side panel
 

@@ -67,11 +67,16 @@ public struct SessionConfiguration: Sendable, Hashable {
     /// Native session ID to continue; `nil` creates a new session.
     public var resuming: String?
     public var settings: TurnSettings
+    /// What AgentDesk adds to the client's own tools.
+    public var hostTools: HostTools?
 
-    public init(directory: String, resuming: String? = nil, settings: TurnSettings) {
+    public init(
+        directory: String, resuming: String? = nil, settings: TurnSettings, hostTools: HostTools? = nil
+    ) {
         self.directory = directory
         self.resuming = resuming
         self.settings = settings
+        self.hostTools = hostTools
     }
 }
 
@@ -117,12 +122,23 @@ public protocol AgentSession: AnyObject, Sendable {
 }
 
 public struct UserInput: Sendable, Hashable {
+    /// Who wrote a message. Clients cannot tell; the text says so where it was not the user.
+    public enum Author: Sendable, Hashable {
+        case user
+        /// The agent of another session.
+        case session(SessionKey)
+        /// AgentDesk, to report on a session that is being watched.
+        case watch(SessionKey)
+    }
+
     public var text: String
     public var attachments: [Attachment]
+    public var author: Author
 
-    public init(text: String, attachments: [Attachment] = []) {
+    public init(text: String, attachments: [Attachment] = [], author: Author = .user) {
         self.text = text
         self.attachments = attachments
+        self.author = author
     }
 
     public var images: [Attachment] { attachments.filter { $0.kind == .image } }

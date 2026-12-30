@@ -1,10 +1,14 @@
 #if DEBUG
 import AgentCore
 import Foundation
+import Synchronization
 
 /// Scripted stand-in for a client. Lets the UI be exercised without accounts or quota.
 nonisolated final class MockProvider: AgentProvider {
     let id: ProviderID
+
+    /// What the latest session was given, for trying the tools with the real clients.
+    static let hostTools = Mutex<HostTools?>(nil)
 
     init(_ id: ProviderID) { self.id = id }
 
@@ -85,6 +89,7 @@ nonisolated final class MockProvider: AgentProvider {
 
     func startSession(_ configuration: SessionConfiguration) async throws -> any AgentSession {
         try await Task.sleep(for: .milliseconds(300))
+        Self.hostTools.withLock { $0 = configuration.hostTools }
         return MockSession(key: SessionKey(id, configuration.resuming ?? UUID().uuidString.lowercased()))
     }
 

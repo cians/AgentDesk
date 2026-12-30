@@ -55,6 +55,8 @@ final class AppModel {
     @ObservationIgnored private var sessions: [ProviderID: [SessionSummary]] = [:]
     /// Sessions created here that the client may not list yet.
     @ObservationIgnored private var ownSessions: [SessionKey: SessionSummary] = [:]
+    /// What agents can do in other sessions than their own.
+    @ObservationIgnored private(set) lazy var sessionTools = SessionTools(app: self)
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let resolver: ProjectResolver
     @ObservationIgnored private let makeProviders: (LibraryState) -> [any AgentProvider]
@@ -130,6 +132,11 @@ final class AppModel {
         if ids == nil { await refreshCurrentConversation() }
     }
 
+    /// For readers of the lists who cannot wait for the user to come back to the app.
+    func refreshSessionsIfStale() async {
+        if lastRefresh.timeIntervalSinceNow < -10 { await refreshSessions() }
+    }
+
     /// The user comes back from, or goes to, another app, where they may continue a session.
     func setActive(_ isActive: Bool) {
         self.isActive = isActive
@@ -138,7 +145,7 @@ final class AppModel {
         Task {
             // The open conversation first; the lists take longer.
             await refreshCurrentConversation()
-            if lastRefresh.timeIntervalSinceNow < -10 { await refreshSessions() }
+            await refreshSessionsIfStale()
         }
     }
 
@@ -216,25 +223,48 @@ final class AppModel {
     }
 
     func open(_ key: SessionKey) {
-        guard selection != .session(key), let summary = summary(of: key) else { return }
+        guard selection != .session(key), summary(of: key) != nil else { return }
         leaveStartingConversation()
         selection = .session(key)
         updateLibrary { $0[session: key].lastViewedAt = .now }
-        if conversations[key] == nil {
-            let conversation = Conversation(
-                existing: summary,
-                agent: provider(key.provider),
-                directory: summary.directory ?? NSHomeDirectory(),
-                settings: initialSettings(for: summary)
-            )
-            observe(conversation)
-            conversations[key] = conversation
+        if let conversation = makeConversation(for: key) {
             Task { await conversation.loadHistory() }
         } else {
             // It may have been continued elsewhere while another conversation was visible.
             Task { await refreshCurrentConversation() }
         }
         currentConversationChanged()
+    }
+
+    /// - Returns: `nil` when the conversation exists already, or the session does not.
+    private func makeConversation(for key: SessionKey, cappedAt limit: PermissionMode = .fullAccess) -> Conversation? {
+        guard conversations[key] == nil, let summary = summary(of: key) else { return nil }
+        var settings = initialSettings(for: summary)
+        if library[session: key].settings == nil { settings.permissionMode = min(settings.permissionMode, limit) }
+        let conversation = Conversation(
+            existing: summary,
+            agent: provider(key.provider),
+            directory: summary.directory ?? NSHomeDirectory(),
+            settings: settings
+        )
+        observe(conversation)
+        conversations[key] = conversation
+        return conversation
+    }
+
+    /// Opens the session without showing it.
+    /// - Parameter limit: The most a session may do that was never used here and thus has no settings.
+    func openInBackground(_ key: SessionKey, cappedAt limit: PermissionMode) async -> Conversation? {
+        if let conversation = makeConversation(for: key, cappedAt: limit) {
+            await conversation.loadHistory()
+            return conversation
+        }
+        return conversations[key]
+    }
+
+    /// `nil` when the session has never been used here.
+    func permissionMode(of key: SessionKey) -> PermissionMode? {
+        conversations[key]?.reachableMode ?? library[session: key].settings?.permissionMode
     }
 
     /// It keeps starting in the background, unless that has failed already.
@@ -343,11 +373,39 @@ final class AppModel {
         conversation.submit(input)
     }
 
+    /// Starts a session for the agent of another one. It does not come to the front, and nothing of it
+    /// ends up in the user's own draft or settings.
+    func startSession(
+        for creator: Conversation, with provider: ProviderID, in directory: String, settings: TurnSettings,
+        title: String, message: UserInput
+    ) async throws -> Conversation {
+        let conversation = Conversation(
+            new: self.provider(provider), directory: directory, settings: settings, title: title
+        )
+        conversation.creator = creator.key
+        // Otherwise sessions could start sessions without end.
+        conversation.budget = creator.budget
+        observe(conversation)
+        pendingConversations.append(conversation)
+        defer {
+            pendingConversations.removeAll { $0 === conversation }
+            // The client names a session after its first message, which begins with a remark on its author.
+            if let key = conversation.key { rename(key, to: title) }
+        }
+        _ = try await conversation.deliver(message)
+        return conversation
+    }
+
     private func observe(_ conversation: Conversation) {
         conversation.isAway = !isActive
+        conversation.makeHostTools = { [weak self, weak conversation] in
+            guard let self, let conversation else { return nil }
+            return await sessionTools.hostTools(for: conversation)
+        }
         conversation.onChange = { [weak self, weak conversation] change in
             guard let self, let conversation else { return }
             handle(change, of: conversation)
+            sessionTools.conversationChanged(change, conversation)
         }
     }
 
@@ -373,8 +431,9 @@ final class AppModel {
             Task { await shutDownRetiredProviders() }
         case .turnFinished(let result):
             if conversation.key == nil {
-                // Visible failures are explained in the conversation itself.
-                guard startingConversation !== conversation else { return }
+                // Visible failures are explained in the conversation itself, and those of a session
+                // started by an agent to that agent.
+                guard startingConversation !== conversation, conversation.creator == nil else { return }
                 abandon(conversation)
                 if let error = result.error {
                     alert = "会话「\(conversation.title)」没有启动：\(error.localizedDescription)\n内容已放回新会话的输入框。"
@@ -389,6 +448,8 @@ final class AppModel {
                     isVisible: isVisible(conversation)
                 )
             }
+            // Sessions can be at work without ever having been visible.
+            disconnectIdleConversations()
             Task { await refreshSessions(of: [conversation.provider]) }
         }
     }
@@ -478,10 +539,13 @@ final class AppModel {
     func archive(_ key: SessionKey) {
         updateLibrary { $0[session: key].isArchived = true }
         if selectedKey == key { showNewSession() }
+        sessionTools.forget(key)
         if let conversation = conversations.removeValue(forKey: key) {
             Task { await conversation.close() }
         }
     }
+
+    func isArchived(_ key: SessionKey) -> Bool { library[session: key].isArchived }
 
     func unarchiveAll() {
         updateLibrary { state in
@@ -494,6 +558,10 @@ final class AppModel {
     /// Title shown for a session: the user's own wins over the client's.
     func title(of conversation: Conversation) -> String {
         conversation.key.flatMap { library[session: $0].title } ?? conversation.title
+    }
+
+    func title(of key: SessionKey) -> String {
+        library[session: key].title ?? conversations[key]?.title ?? summary(of: key)?.title ?? key.id
     }
 
     // MARK: Projects
@@ -546,6 +614,14 @@ final class AppModel {
         set {
             updateLibrary { $0.defaultPermissionMode = newValue }
             newSessionSettings.permissionMode = newValue
+        }
+    }
+
+    var allowsSessionTools: Bool {
+        get { library.allowsSessionTools }
+        set {
+            updateLibrary { $0.allowsSessionTools = newValue }
+            if !newValue { sessionTools.stopAll() }
         }
     }
 
@@ -603,6 +679,7 @@ final class AppModel {
     func shutdown() async {
         await store.save(library)
         await store.flush()
+        await sessionTools.shutdown()
         await withTaskGroup { group in
             for provider in providers + retiredProviders { group.addTask { await provider.shutdown() } }
         }

@@ -152,7 +152,7 @@ public final class APIProvider: AgentProvider {
             )
         }
         record.modelID = configuration.settings.modelID ?? record.modelID
-        let session = APISession(record: record, services: services)
+        let session = APISession(record: record, services: services, hostTools: configuration.hostTools)
         await live.add(session)
         return session
     }

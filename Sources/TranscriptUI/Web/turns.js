@@ -47,8 +47,10 @@
       signature: `${rev}:${open}`,
       create() {
         const attachments = item.data.attachments || [];
-        const text = String(item.data.text || "");
+        // Messages that other sessions or the app have sent start with a line that says so.
+        const [, origin, text] = /^(?:\[AgentDesk · ([^\]\n]{1,80})\]\n\n)?([\s\S]*)$/.exec(String(item.data.text || ""));
         return h("div", { class: "user" },
+          origin && h("div", { class: "origin" }, AD.icon("agent"), h("span", null, origin)),
           attachments.length > 0 && h("div", { class: "attachments" }, attachments.map((attachment) => {
             const source = attachmentImage(attachment);
             return source ? thumbnail(attachment, source) : chip(attachment);

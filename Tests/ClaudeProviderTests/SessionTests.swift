@@ -36,6 +36,27 @@ struct SessionTests {
         #expect(harness.arguments.contains("bypassPermissions"))
     }
 
+    @Test func hostToolsAreAnMCPServerWhoseTokenStaysOutOfTheArguments() async throws {
+        let harness = try Harness()
+        let tools = HostTools(tools: [], url: URL(string: "http://127.0.0.1:9/mcp")!, token: "s3cret") { _, _ in
+            HostToolResult("")
+        }
+        _ = try await harness.start(resuming: "abc", hostTools: tools)
+        let arguments = harness.arguments
+        let index = try #require(arguments.firstIndex(of: "--mcp-config"))
+        let server = try JSON(parsing: arguments[index + 1])["mcpServers"]["agentdesk"]
+        #expect(server["url"].string == "http://127.0.0.1:9/mcp")
+        #expect(server["headers"]["Authorization"].string == "Bearer ${AGENTDESK_TOOLS_TOKEN}")
+        #expect(harness.environment == ["AGENTDESK_TOOLS_TOKEN": "s3cret"])
+        #expect(!arguments.joined().contains("s3cret"))
+        #expect(arguments[arguments.firstIndex(of: "--allowedTools")! + 1] == "mcp__agentdesk")
+        // Both options would swallow whatever is not an option.
+        #expect(arguments.suffix(2) == ["--resume", "abc"])
+
+        _ = try await harness.start()
+        #expect(!harness.arguments.contains("--mcp-config") && harness.environment.isEmpty)
+    }
+
     @Test func sendsOnlyWhatChanged() async throws {
         let harness = try Harness()
         let (session, events) = try await harness.start()

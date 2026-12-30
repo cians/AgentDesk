@@ -58,6 +58,9 @@ enum Automation {
         }
     }
 
+    /// Of the last `tool` command, once it is done.
+    private static var toolResult: JSON?
+
     private static func run(_ command: JSON, app: AppModel) async throws -> JSON {
         switch command["do"].string {
         case "state":
@@ -119,6 +122,20 @@ enum Automation {
             default: .allow
             }
             conversation.respond(to: request, with: decision)
+        case "tool":
+            // As the agent of the visible session would. A call that waits for the user goes on.
+            guard let conversation = app.currentConversation else { return ["error": "no conversation"] }
+            toolResult = nil
+            Task {
+                let result = await app.sessionTools.call(command["tool"].string ?? "", command["args"], from: conversation)
+                toolResult = ["text": result.text, "isError": result.isError]
+            }
+            for _ in 0..<30 where toolResult == nil { try await Task.sleep(for: .milliseconds(50)) }
+            return toolResult ?? ["pending": true]
+        case "endpoint":
+            // Where a real client can reach the tools of the latest mock session.
+            let tools = MockProvider.hostTools.withLock(\.self)
+            return ["url": tools?.url.absoluteString, "token": tools?.token]
         case "interrupt":
             app.currentConversation?.interrupt()
         case "search":
@@ -183,6 +200,8 @@ enum Automation {
             "isLoading": conversation?.phase == .loading,
             "queue": conversation?.queue.count,
             "steers": conversation?.steers.count,
+            "toolResult": toolResult,
+            "watches": app.sessionTools.watches.map { "\($0.watcher) → \($0.target) \($0.wakeUps)" },
             "approvals": conversation?.approvals.map { "\($0.subject)" },
             "context": conversation?.contextUsage.map { "\($0.usedTokens)/\($0.windowTokens)" },
             "items": conversation?.debugItems.map { "\($0.id): \("\($0.content)".prefix(300))" },

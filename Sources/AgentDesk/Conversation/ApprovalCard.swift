@@ -113,6 +113,17 @@ private struct ApprovalPrompt: View {
             .fixedSize(horizontal: false, vertical: true)
         case .tool(_, let input):
             CodeBox(text: input)
+        case .action(_, let detail):
+            ScrollView {
+                Text(detail)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .frame(maxHeight: 220)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Theme.subtleFill, in: .rect(cornerRadius: 9))
         case .plan(let markdown):
             ScrollView {
                 Text(markdown).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -133,6 +144,7 @@ private struct ApprovalPrompt: View {
         case .command: "允许运行这条命令吗？"
         case .fileChanges(let changes): changes.count == 1 ? "允许修改这个文件吗？" : "允许修改 \(changes.count) 个文件吗？"
         case .tool(let name, _): "允许使用「\(name)」吗？"
+        case .action(let name, _): "允许\(name)吗？"
         case .plan: "计划已就绪"
         case .questions: ""
         }
@@ -143,6 +155,7 @@ private struct ApprovalPrompt: View {
         case .command: "terminal"
         case .fileChanges: "pencil.line"
         case .tool: "wrench.and.screwdriver"
+        case .action: "bubble.left.and.bubble.right"
         case .plan: "list.bullet.clipboard"
         case .questions: "questionmark.bubble"
         }

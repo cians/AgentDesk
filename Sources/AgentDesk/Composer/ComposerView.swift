@@ -19,6 +19,7 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let key = conversation?.key { WatchStrip(session: key) }
             if let plan = conversation?.plan { PlanStrip(plan: plan) }
             if let conversation, !conversation.queue.isEmpty || !conversation.steers.isEmpty { QueueStrip(conversation: conversation) }
             if !draft.attachments.isEmpty { AttachmentStrip(attachments: $draft.attachments) }
@@ -275,6 +276,44 @@ private struct PlanStrip: View {
     }
 }
 
+/// Which sessions this one is watching, and which one is watching it.
+private struct WatchStrip: View {
+    @Environment(AppModel.self) private var app
+    let session: SessionKey
+
+    var body: some View {
+        let watches = app.sessionTools.watches.filter { $0.watcher == session || $0.target == session }
+        if !watches.isEmpty {
+            VStack(spacing: 0) { ForEach(watches, content: row) }
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+                .overlay(alignment: .bottom) { Divider() }
+        }
+    }
+
+    private func row(_ watch: SessionTools.Watch) -> some View {
+        let isWatcher = watch.watcher == session
+        let other = isWatcher ? watch.target : watch.watcher
+        return HStack(spacing: 8) {
+            Image(systemName: "eye").foregroundStyle(.tint)
+            Text(isWatcher ? "正在监控" : watch.mayApprove ? "正被监控，可代你回复和批准：" : "正被监控，可代你回复：").fixedSize()
+            Button { app.open(other) } label: {
+                Text(app.title(of: other)).foregroundStyle(.primary).lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .help("打开这个会话")
+            Spacer(minLength: 0)
+            Text("已提醒 \(watch.wakeUps)/\(SessionTools.wakeUpLimit) 次").monospacedDigit().foregroundStyle(.tertiary).fixedSize()
+            Button("停止监控") { app.sessionTools.stop(watch.id) }.buttonStyle(.quiet)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .frame(minHeight: 28)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+    }
+}
+
 private struct QueueStrip: View {
     let conversation: Conversation
 
@@ -303,12 +342,20 @@ private struct QueueStrip: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    private func summary(of input: UserInput) -> String {
+        guard !input.text.isEmpty else { return "\(input.attachments.count) 个附件" }
+        guard input.author != .user else { return input.text.asSessionTitle(limit: 120) }
+        // The first line only says where the message comes from.
+        let text = input.text.textLines.dropFirst().joined(separator: "\n").asSessionTitle(limit: 110)
+        return if case .watch = input.author { "监控提醒：\(text)" } else { "其他会话代发：\(text)" }
+    }
+
     private func row(
         _ input: UserInput, systemImage: String, @ViewBuilder actions: () -> some View
     ) -> some View {
         HStack(spacing: 8) {
             Image(systemName: systemImage).foregroundStyle(.tertiary)
-            Text(input.text.isEmpty ? "\(input.attachments.count) 个附件" : input.text.asSessionTitle(limit: 120))
+            Text(summary(of: input))
                 .lineLimit(1)
             Spacer(minLength: 0)
             actions()

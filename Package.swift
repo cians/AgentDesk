@@ -6,6 +6,7 @@ import PackageDescription
 ///   AgentDesk (SwiftUI app)
 ///     ├─ SessionLibrary      grouping, metadata overlay, app settings
 ///     ├─ TranscriptUI        WKWebView transcript renderer
+///     ├─ ToolServer          MCP server on the loopback interface for AgentDesk's own tools
 ///     └─ *Provider           one module per client, all conforming to AgentCore.AgentProvider
 ///          └─ ProcessKit     login-shell environment, child processes, JSON-RPC
 ///               └─ AgentCore shared contracts, no I/O
@@ -28,11 +29,13 @@ let package = Package(
         .target(name: "APIProvider", dependencies: ["AgentCore", "ProcessKit"]),
         .target(name: "TranscriptUI", dependencies: ["AgentCore"], resources: [.copy("Web")]),
         .target(name: "SessionLibrary", dependencies: ["AgentCore"]),
+        .target(name: "ToolServer", dependencies: ["AgentCore"]),
         .executableTarget(
             name: "AgentDesk",
             dependencies: [
                 "AgentCore", "ProcessKit", "ClaudeProvider", "CodexProvider",
                 "AntigravityProvider", "APIProvider", "TranscriptUI", "SessionLibrary",
+                "ToolServer",
             ],
             swiftSettings: [.defaultIsolation(MainActor.self)]
         ),
@@ -59,6 +62,7 @@ let package = Package(
         .testTarget(name: "APIProviderTests", dependencies: ["APIProvider", "TestSupport"]),
         .testTarget(name: "TranscriptUITests", dependencies: ["AgentCore", "TranscriptUI"]),
         .testTarget(name: "SessionLibraryTests", dependencies: ["SessionLibrary"]),
+        .testTarget(name: "ToolServerTests", dependencies: ["ToolServer"]),
         .testTarget(
             name: "AgentDeskTests",
             dependencies: ["AgentDesk", "TranscriptUI"],

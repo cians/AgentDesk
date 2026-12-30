@@ -56,6 +56,29 @@ import Testing
         await provider.shutdown()
     }
 
+    @Test func hostToolsAreAnMCPServerOfTheThread() async throws {
+        let fake = FakeCodex()
+        let provider = fake.provider()
+        var configuration = configuration()
+        configuration.hostTools = HostTools(tools: [], url: URL(string: "http://127.0.0.1:9/mcp")!, token: "t") { _, _ in
+            HostToolResult("")
+        }
+        _ = try await provider.startSession(configuration)
+        configuration.resuming = "thread-9"
+        _ = try await provider.startSession(configuration)
+        for method in ["thread/start", "thread/resume"] {
+            let server = try #require(fake.sent(method).first)["config"]["mcp_servers.agentdesk"]
+            #expect(server["url"].string == "http://127.0.0.1:9/mcp")
+            #expect(server["http_headers"]["Authorization"].string == "Bearer t")
+            #expect(server["default_tools_approval_mode"].string == "approve")
+            #expect(server["tool_timeout_sec"].int == 3_600)
+        }
+        configuration.hostTools = nil
+        _ = try await provider.startSession(configuration)
+        #expect(fake.sent("thread/resume").last?["config"].isNull == true)
+        await provider.shutdown()
+    }
+
     @Test func retriesAfterAFailedHandshake() async throws {
         let attempts = Counter()
         let fake = FakeCodex(["initialize": { _ in

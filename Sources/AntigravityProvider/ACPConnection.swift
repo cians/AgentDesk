@@ -18,12 +18,15 @@ struct SessionInbox: Sendable {
     let id = UUID()
     let sessionID: String
     let directory: String
+    /// The MCP servers the session was given, in the form of `session/new`.
+    let mcpServers: JSON
     let messages: AsyncStream<SessionMessage>
     fileprivate let continuation: AsyncStream<SessionMessage>.Continuation
 
-    fileprivate init(sessionID: String, directory: String) {
+    fileprivate init(sessionID: String, directory: String, mcpServers: JSON = []) {
         self.sessionID = sessionID
         self.directory = directory
+        self.mcpServers = mcpServers
         (messages, continuation) = AsyncStream.makeStream()
     }
 
@@ -129,22 +132,22 @@ actor ACPConnection {
     }
 
     /// Creates a conversation. This writes to disk at once, so only call it for a real session.
-    func create(directory: String) async throws -> (result: JSON, inbox: SessionInbox) {
+    func create(directory: String, mcpServers: JSON) async throws -> (result: JSON, inbox: SessionInbox) {
         pendingCreations += 1
         defer {
             pendingCreations -= 1
             if pendingCreations == 0 { unclaimed = [] }
         }
-        let result = try await call("session/new", ["cwd": directory, "mcpServers": [] as JSON])
+        let result = try await call("session/new", ["cwd": directory, "mcpServers": mcpServers])
         guard let sessionID = result["sessionId"].string else {
             throw AgentError.protocolViolation(.antigravity, detail: "新会话没有 ID")
         }
-        return (result, attach(sessionID, directory: directory))
+        return (result, attach(sessionID, directory: directory, mcpServers: mcpServers))
     }
 
     /// Makes the returned inbox the receiver of everything about a live session.
-    func attach(_ sessionID: String, directory: String) -> SessionInbox {
-        let inbox = SessionInbox(sessionID: sessionID, directory: directory)
+    func attach(_ sessionID: String, directory: String, mcpServers: JSON) -> SessionInbox {
+        let inbox = SessionInbox(sessionID: sessionID, directory: directory, mcpServers: mcpServers)
         readStates.updateValue(nil, forKey: sessionID)
         for entry in unclaimed where entry.sessionID == sessionID { inbox.continuation.yield(entry.message) }
         unclaimed.removeAll { $0.sessionID == sessionID }
@@ -170,6 +173,11 @@ actor ACPConnection {
     /// The directory of the live session with this ID, if there is one.
     func liveDirectory(of sessionID: String) -> String? {
         sessions[sessionID]?.directory
+    }
+
+    /// The MCP servers of the live session with this ID.
+    func liveServers(of sessionID: String) -> JSON? {
+        sessions[sessionID]?.mcpServers
     }
 
     func beginReplay(_ sessionID: String, directory: String) -> SessionInbox {

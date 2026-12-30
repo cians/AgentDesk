@@ -116,7 +116,9 @@ public struct ReasoningEffort: RawRepresentable, Codable, Sendable, Hashable, Ex
 }
 
 /// How much the agent may do without asking. Providers map these onto their native modes.
-public enum PermissionMode: String, Codable, Sendable, Hashable, CaseIterable, Identifiable {
+///
+/// Ordered: a later mode allows everything an earlier one does.
+public enum PermissionMode: String, Codable, Sendable, Hashable, CaseIterable, Identifiable, Comparable {
     /// Read-only; propose a plan first.
     case plan
     /// Ask before edits and commands.
@@ -129,6 +131,10 @@ public enum PermissionMode: String, Codable, Sendable, Hashable, CaseIterable, I
     case fullAccess
 
     public var id: String { rawValue }
+
+    public static func < (lhs: PermissionMode, rhs: PermissionMode) -> Bool {
+        allCases.firstIndex(of: lhs)! < allCases.firstIndex(of: rhs)!
+    }
 
     public var displayName: String {
         switch self {

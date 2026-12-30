@@ -34,6 +34,13 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - Set `CLAUDE_CODE_ENTRYPOINT=agentdesk`; it is recorded as `entrypoint` in the history.
 - Closing standard input ends the process after the current turn.
 
+- `--mcp-config <JSON>` adds MCP servers for this process only and expands `${VARIABLES}` in headers, which
+  keeps the token out of the arguments. `--allowedTools mcp__<server>` allows all tools of a server. Both
+  options take any number of values and need another option behind them. Before `initialize` the CLI sends
+  `server/discover`; "method not found" is a fine answer.
+- A tool call to an MCP server is given up after some minutes without a response or progress notification
+  unless the server has a `timeout` (ms, a hard limit). (Read from the CLI's messages, not tried.)
+
 ### Control requests (AgentDesk → CLI)
 
 `{"type":"control_request","request_id":"…","request":{"subtype":…}}`, answered by
@@ -145,6 +152,12 @@ current state from disk. `thread/unsubscribe` alone keeps the lock for a long ti
 `-c thread_unload_delay_secs=0` the thread closes within half a second. Until then `thread/resume`
 answers "is closing; retry".
 
+`config` of `thread/start` and `thread/resume` overrides `config.toml` for one thread. With the key
+`mcp_servers.<name>` it adds an MCP server: `url`, `http_headers`, `tool_timeout_sec`,
+`default_tools_approval_mode` (`auto`, `prompt`, `writes`, `approve`). `mcpServer/tool/call`
+`{threadId, server, tool, arguments}` calls a tool without a model, which is handy for trying things.
+A thread in a scratch `CODEX_HOME` needs no account for this.
+
 Notifications carry `threadId`. `item/started` and `item/completed` share the item ID;
 `item/agentMessage/delta`, `item/reasoning/summaryTextDelta` and
 `item/commandExecution/outputDelta` append. `turn/completed` ends the turn with
@@ -236,6 +249,10 @@ with `end_turn`, although its work goes on; the response to the new one ends the
 are not disturbed. The model sees the message with its next step, which is also where the history has
 it; text that is being written is finished first. `session/cancel` ends the whole turn, and a
 message that no step has followed by then is missing from the history.
+
+`mcpServers` entries for HTTP are `{type:"http", name, url, headers:[{name, value}]}`; the server
+announces `mcpCapabilities.http`. AgentDesk's own server is passed this way according to the protocol, but
+that has not been tried with the real program, as `session/new` needs an account and leaves a conversation.
 
 Further quirks: calls to MCP servers have the kind `execute`. The to-do list is a tool call,
 `update_steps`. `ask_question` puts its question into the chat and reports itself as failed. After

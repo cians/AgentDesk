@@ -25,6 +25,7 @@ final class StubProvider: AgentProvider {
     /// Holds `StubSession.close` back while closed.
     let closeGate = Gate()
     private(set) var live: [StubSession] = []
+    private(set) var configurations: [SessionConfiguration] = []
     private(set) var historyCount = 0
     private(set) var shutdownCount = 0
 
@@ -52,6 +53,7 @@ final class StubProvider: AgentProvider {
     }
 
     func startSession(_ configuration: SessionConfiguration) async throws -> any AgentSession {
+        configurations.append(configuration)
         try await startGate.pass()
         let session = StubSession(key: SessionKey(id, configuration.resuming ?? "new-\(live.count + 1)"), of: self)
         live.append(session)
@@ -90,7 +92,8 @@ final class StubSession: AgentSession {
     }
 
     func interrupt() async { interruptCount += 1 }
-    func respond(to requestID: String, with decision: ApprovalDecision) async {}
+    private(set) var decisions: [String: ApprovalDecision] = [:]
+    func respond(to requestID: String, with decision: ApprovalDecision) async { decisions[requestID] = decision }
     func contextUsage() async -> ContextUsage? { nil }
 
     func close() async {
