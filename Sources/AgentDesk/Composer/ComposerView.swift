@@ -303,7 +303,7 @@ private struct WatchStrip: View {
             .buttonStyle(.plain)
             .help("打开这个会话")
             Spacer(minLength: 0)
-            Text("已提醒 \(watch.wakeUps)/\(SessionTools.wakeUpLimit) 次").monospacedDigit().foregroundStyle(.tertiary).fixedSize()
+            Text("已提醒 \(watch.wakeUps)/\(app.sessionToolLimits.wakeUps) 次").monospacedDigit().foregroundStyle(.tertiary).fixedSize()
             Button("停止监控") { app.sessionTools.stop(watch.id) }.buttonStyle(.quiet)
         }
         .font(.callout)

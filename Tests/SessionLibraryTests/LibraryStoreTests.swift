@@ -69,6 +69,17 @@ private func waitUntil(_ condition: () -> Bool) async throws {
 }
 
 @Suite struct LibraryStateTests {
+    @Test func sessionToolLimitsAreKeptAndNeverUseless() throws {
+        var state = LibraryState()
+        state.sessionToolLimits.wakeUps = 50
+        state.sessionToolLimits.countsApprovals = false
+        #expect(try JSONDecoder().decode(LibraryState.self, from: JSONEncoder().encode(state)) == state)
+        let odd = try decode(#"{"sessionToolLimits": {"wakeUps": 0, "actions": 35, "countsApprovals": "?"}}"#)
+        #expect((odd.sessionToolLimits.wakeUps, odd.sessionToolLimits.actions) == (20, 35))
+        #expect(odd.sessionToolLimits.countsApprovals)
+        #expect([-5, 0, 37, 100_000].map(SessionToolLimits.clamp) == [1, 1, 37, 9_999])
+    }
+
     @Test func missingKeysUseDefaults() throws {
         #expect(try decode("{}") == LibraryState())
         let state = try decode(#"{"sessions": {"claude:a": {"isPinned": true}}, "projects": {"/p": {"isHidden": true}}}"#)

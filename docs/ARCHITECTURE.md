@@ -73,20 +73,23 @@ matter which clients are involved, as everything happens between `Conversation`s
   the app and not to the client (`Conversation.ask`), so the rules are the same for all of them.
 - Reading is free. Everything else follows the permission mode of the calling session: never in plan
   mode, without a question with full access. "Auto" asks about sessions the agent did not start itself.
-  Allowing a watch allows the replies and the decisions on commands and file changes as well
+  Allowing a watch allows the replies and the decisions on the target's requests as well
   (`Watch.mayApprove`).
 - An agent cannot message a session that may do more than its own, nor start one.
-- `respond_to_approval` decides one command or file change of another session at a time. It needs a
+- `respond_to_approval` decides one request of another session at a time: a command, a file change, a plan
+  or another tool. It needs a
   consent of the user even where "auto" would let other actions pass; otherwise an agent could have a
-  session it started do what its own client would have stopped. Plans, other tools, AgentDesk's own
-  questions and requests too long to be shown in full are left to the user (`SessionReport.decidable`).
+  session it started do what its own client would have stopped. AgentDesk's own questions and requests
+  too long to be shown in full are left to the user (`SessionReport.decidable`). The agent is told to
+  leave risky requests to the user, too, but nothing enforces that. With full access it decides everything.
 - A watcher ends its turn and is sent a message when the target finishes a turn, asks a question or
-  requests approval of a command or file change. The user is asked at the same time, and whoever answers
+  requests an approval it may give. The user is asked at the same time, and whoever answers
   first decides. The watcher is not told when the user stops the target. Watches are not stored.
 - Watched sessions that another program works on are polled by `lastChange`. They
   count as finished after some silence, as clients do not record that a turn is running.
-- `ActionBudget` (renewed by every message of the user, shared with the sessions an agent starts),
-  `wakeUpLimit` and the ban on watching in circles bound what happens unattended.
+- `ActionBudget` (renewed by every message of the user, shared with the sessions an agent starts), the
+  number of wake-ups per watch and the ban on watching in circles bound what happens unattended. The
+  numbers are `SessionToolLimits` in `library.json`; changes apply at once.
 - `UserInput.author` tells the user's messages from others. Those of others are dropped where the user's
   return to the composer. Clients do not store it, so such messages start with `[AgentDesk · …]`, which
   the transcript shows as a label.

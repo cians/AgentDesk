@@ -1,4 +1,5 @@
 import AgentCore
+import SessionLibrary
 import SwiftUI
 
 enum SettingsTab: String {
@@ -37,7 +38,21 @@ private struct GeneralSettings: View {
             Section {
                 Toggle(isOn: $app.allowsSessionTools) {
                     Text("会话协作")
-                    Text("会话里的 Agent 可以读取其他会话，也可以新建、监控它们，并在你允许后代你回复、批准它们运行命令和修改文件。打开后对新连接的会话生效。")
+                    Text("会话里的 Agent 可以读取其他会话，也可以新建、监控它们，并在你允许后代你回复、批准它们的请求。打开后对新连接的会话生效。")
+                }
+                if app.allowsSessionTools {
+                    LimitField(
+                        title: "每次监控的提醒上限", detail: "达到后监控自动结束。每次提醒都会消耗额度。",
+                        value: $app.sessionToolLimits.wakeUps
+                    )
+                    LimitField(
+                        title: "连续操作上限", detail: "你没有新发言时，Agent 最多操作其他会话的次数。",
+                        value: $app.sessionToolLimits.actions
+                    )
+                    Toggle(isOn: $app.sessionToolLimits.countsApprovals) {
+                        Text("代批计入上限")
+                        Text("关闭后，代你批准请求以及因此产生的提醒不占用上面的次数，但仍会消耗额度。")
+                    }
                 }
             }
             Section {
@@ -65,6 +80,34 @@ private struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// A number to type in, or to change in steps.
+private struct LimitField: View {
+    let title: String
+    let detail: String
+    @Binding var value: Int
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: 6) {
+                TextField(title, value: limited, format: .number.grouping(.never))
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 64)
+                Text("次")
+                Stepper(title, value: limited, in: SessionToolLimits.range, step: 10).labelsHidden()
+            }
+        } label: {
+            Text(title)
+            Text(detail)
+        }
+    }
+
+    private var limited: Binding<Int> {
+        Binding { value } set: { value = SessionToolLimits.clamp($0) }
     }
 }
 

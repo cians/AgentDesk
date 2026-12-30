@@ -617,6 +617,11 @@ final class AppModel {
         }
     }
 
+    var sessionToolLimits: SessionToolLimits {
+        get { library.sessionToolLimits }
+        set { updateLibrary { $0.sessionToolLimits = newValue } }
+    }
+
     var allowsSessionTools: Bool {
         get { library.allowsSessionTools }
         set {

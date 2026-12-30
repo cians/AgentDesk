@@ -159,7 +159,7 @@ enum Automation {
             // A menu button blocks until its menu is closed.
             RunLoop.main.perform { MainActor.assumeIsolated { button.performClick(nil) } }
         case "type":
-            let window = NSApp.windows.compactMap(\.attachedSheet).first ?? mainWindow
+            let window = titled(command["window"].string) ?? NSApp.windows.compactMap(\.attachedSheet).first ?? mainWindow
             (window?.firstResponder as? NSTextView)?.insertText(
                 command["text"].string ?? "", replacementRange: NSRange(location: NSNotFound, length: 0)
             )
@@ -227,6 +227,10 @@ enum Automation {
         return questions.reduce(into: [:]) { $0[$1.id] = [$1.options.first?.label ?? "好"] }
     }
 
+    private static func titled(_ title: String?) -> NSWindow? {
+        title.flatMap { title in NSApp.windows.first { $0.isVisible && $0.title.contains(title) } }
+    }
+
     private static var mainWindow: NSWindow? {
         NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true } ?? NSApp.mainWindow
     }
@@ -279,7 +283,7 @@ enum Automation {
     }
 
     private static func press(_ command: JSON) {
-        guard let window = mainWindow else { return }
+        guard let window = titled(command["window"].string) ?? mainWindow else { return }
         var modifiers: NSEvent.ModifierFlags = []
         for name in command["modifiers"].array?.compactMap(\.string) ?? [] {
             switch name {

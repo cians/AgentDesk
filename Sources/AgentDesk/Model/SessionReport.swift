@@ -54,23 +54,35 @@ enum SessionReport {
         }
     }
 
-    /// A request an agent may decide for the user. `nil` for all others: plans, other tools, AgentDesk's
-    /// own questions, and whatever is too long to be shown in full, as nobody should allow what they
-    /// have not seen.
-    static func decidable(_ request: ApprovalRequest) -> String? {
+    /// Describes a request that an agent may decide for the user; `nil` when it may not.
+    ///
+    /// An agent with full access decides everything. Others leave to the user what is too long to be shown
+    /// in full, as nobody should allow what they have not seen, and AgentDesk's own questions, as allowing
+    /// those would pass the user's consent on to further sessions.
+    /// - Parameter mode: The permission mode of the agent that decides.
+    static func decidable(_ request: ApprovalRequest, in mode: PermissionMode) -> String? {
+        let hasFullAccess = mode == .fullAccess
         var text: String
         switch request.subject {
         case .command(let command, let directory):
-            guard !command.isEmpty else { return nil }
+            guard hasFullAccess || !command.isEmpty else { return nil }
             text = "run a command" + (directory.map { " in \($0)" } ?? "") + ":\n\(command)"
         case .fileChanges(let changes):
-            guard !changes.isEmpty else { return nil }
+            guard hasFullAccess || !changes.isEmpty else { return nil }
             text = "change files:\n" + changes.map { "\($0.kind.rawValue) \($0.path)\n\($0.diff)" }.joined(separator: "\n")
-        case .tool, .action, .plan, .questions:
+        case .tool(let name, let input):
+            text = "use the tool \(name):\n\(input)"
+        case .plan(let plan):
+            text = "carry out this plan:\n\(plan)"
+        case .action(let name, let detail):
+            guard hasFullAccess else { return nil }
+            text = "\(name):\n\(detail)"
+        case .questions:
             return nil
         }
         if let reason = request.reason { text += "\n(reason given: \(reason))" }
-        return text.count <= requestLimit ? text : nil
+        guard text.count > requestLimit else { return text }
+        return hasFullAccess ? text.clippedForDisplay(limit: requestLimit) : nil
     }
 
     static func questions(_ questions: [UserQuestion]) -> String {

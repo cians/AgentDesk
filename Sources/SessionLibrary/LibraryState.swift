@@ -61,6 +61,7 @@ public struct LibraryState: Codable, Sendable, Hashable {
     public var defaultPermissionMode = PermissionMode.auto
     /// Whether agents get tools to read, start, answer and watch other sessions.
     public var allowsSessionTools = true
+    public var sessionToolLimits = SessionToolLimits()
 
     public init() {}
 
@@ -79,6 +80,7 @@ public struct LibraryState: Codable, Sendable, Hashable {
         appearance = values.lenient(Appearance.self, .appearance) ?? Appearance()
         defaultPermissionMode = values.lenient(PermissionMode.self, .defaultPermissionMode) ?? .auto
         allowsSessionTools = values.lenient(Bool.self, .allowsSessionTools) ?? true
+        sessionToolLimits = values.lenient(SessionToolLimits.self, .sessionToolLimits) ?? SessionToolLimits()
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -94,11 +96,13 @@ public struct LibraryState: Codable, Sendable, Hashable {
         try values.encode(appearance, forKey: .appearance)
         try values.encode(defaultPermissionMode, forKey: .defaultPermissionMode)
         try values.encode(allowsSessionTools, forKey: .allowsSessionTools)
+        try values.encode(sessionToolLimits, forKey: .sessionToolLimits)
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessions, projects, lastSettings, lastProvider, executablePaths, showsAutomatedSessions
         case appearance, defaultPermissionMode, sortsSidebarByActivity, sidebarProvider, allowsSessionTools
+        case sessionToolLimits
     }
 
     public subscript(session key: SessionKey) -> SessionOverlay {

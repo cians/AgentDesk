@@ -148,20 +148,74 @@ struct SessionToolsTests {
         await eventually { app.codex.live[0].decisions["r2"] == .deny(feedback: "换个办法") }
     }
 
-    @Test func otherRequestsAreLeftToTheUser() async throws {
-        let (codex, claude) = await watched(mode: .fullAccess)
-        request("plan", .plan("# Plan"))
-        request("tool", .tool(name: "WebFetch", input: ""))
+    @Test func watcherDecidesOnPlansAndOtherTools() async throws {
+        let (codex, claude) = await watched()
+        request("plan", .plan("# 步骤"))
+        await eventually { app.claude.live[0].sent.last?.contains("留给用户处理") == true }
+        request("tool", .tool(name: "WebFetch", input: "https://example.com"))
+        await eventually { codex.approvals.count == 2 }
+        let page = await call("read_session", ["session_id": "codex:task"], from: claude)
+        #expect(page.text.contains("to carry out this plan:\n# 步骤") && page.text.contains("the tool WebFetch:\nhttps://example.com"))
+        #expect(page.text.contains("Leave a request to the user if it is destructive"))
+        for id in ["plan", "tool"] {
+            #expect(await !call("respond_to_approval", decide(id), from: claude).isError)
+            await eventually { app.codex.live[0].decisions[id] == .allow }
+        }
+        #expect(claude.approvals.isEmpty)
+    }
+
+    private func requestUnusualThings() {
         request("own", .action("新建会话", detail: ""))
-        // Nobody should allow what they cannot see.
         request("long", .command(String(repeating: "x", count: 20_000), directory: nil))
-        await eventually { codex.approvals.count == 4 }
+    }
+
+    @Test func someRequestsAreLeftToTheUser() async throws {
+        let (codex, claude) = await watched()
+        requestUnusualThings()
+        await eventually { codex.approvals.count == 2 }
         await settle()
         #expect(app.claude.live[0].sent.count == 1)
-        for id in ["plan", "tool", "own", "long"] {
+        for id in ["own", "long"] {
             #expect(await call("respond_to_approval", decide(id), from: claude).text.contains("Only the user"))
         }
         #expect(app.codex.live[0].decisions.isEmpty)
+    }
+
+    @Test func fullAccessDecidesEverythingWithoutAsking() async throws {
+        let (codex, claude) = await watched(mode: .fullAccess)
+        requestUnusualThings()
+        await eventually { codex.approvals.count == 2 }
+        await eventually { app.claude.live[0].sent.last?.contains("直接决定，不必询问用户") == true }
+        #expect(await call("read_session", ["session_id": "codex:task"], from: claude).text.contains("without asking the user"))
+        for id in ["own", "long"] {
+            #expect(await !call("respond_to_approval", decide(id), from: claude).isError)
+            await eventually { app.codex.live[0].decisions[id] == .allow }
+        }
+        #expect(claude.approvals.isEmpty)
+    }
+
+    @Test func approvalsCountUnlessTheUserTurnsThatOff() async throws {
+        app.model.sessionToolLimits.actions = 2
+        let (codex, claude) = await watched()
+        func approve(_ id: String) async -> Bool {
+            request(id, .command("ls", directory: nil))
+            await eventually { codex.approvals.last?.id == id }
+            return await !call("respond_to_approval", decide(id), from: claude).isError
+        }
+        // The watch was the first action.
+        #expect(await approve("r1"))
+        #expect(await !approve("r2"))
+        let wakeUps = tools.watches[0].wakeUps
+        #expect(wakeUps > 0)
+
+        app.model.sessionToolLimits.countsApprovals = false
+        for id in ["r3", "r4", "r5"] { #expect(await approve(id)) }
+        #expect(tools.watches[0].wakeUps == wakeUps)
+        let message: JSON = ["session_id": "codex:task", "message": "hi"]
+        #expect(await call("send_message", message, from: claude).isError)
+        // A higher limit applies at once.
+        app.model.sessionToolLimits.actions = 3
+        #expect(await !call("send_message", message, from: claude).isError)
     }
 
     /// Otherwise an agent could use a session of its own to get around the review of its client.
@@ -305,7 +359,7 @@ struct SessionToolsTests {
         _ = await call("create_session", ["client": "codex", "message": "0", "permission_mode": "fullAccess"], from: claude)
         let codex = try #require(app.model.conversations[SessionKey(.codex, "new-1")])
         let message: JSON = ["session_id": "codex:new-1", "message": "more"]
-        for _ in 1..<ActionBudget.limit { #expect(await !call("send_message", message, from: claude).isError) }
+        for _ in 1..<app.model.sessionToolLimits.actions { #expect(await !call("send_message", message, from: claude).isError) }
         #expect(await call("send_message", message, from: claude).isError)
         // Nor does it help to act through the session that was started.
         #expect(await call("create_session", ["message": "x"], from: codex).isError)

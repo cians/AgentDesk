@@ -6,12 +6,11 @@ import ToolServer
 /// How often agents may act in other sessions without the user having said anything in between.
 /// Sessions started by an agent share the budget of the one that started them.
 final class ActionBudget {
-    static let limit = 20
-    private(set) var remaining = limit
+    private var spent = 0
 
-    func spend() -> Bool {
-        guard remaining > 0 else { return false }
-        remaining -= 1
+    func spend(limit: Int) -> Bool {
+        guard spent < limit else { return false }
+        spent += 1
         return true
     }
 }
@@ -22,10 +21,10 @@ final class ActionBudget {
 /// The rules that keep this safe:
 /// - Reading is free. Everything else follows the permission mode of the calling session.
 /// - An agent cannot use a session that may do more than its own, and starts none that may.
-/// - Commands and file changes of other sessions are only approved by an agent whom the user has allowed to
-///   do so for that session. Plans and everything else are always left to the user.
+/// - Requests of other sessions are only decided by an agent whom the user has allowed to do so for that
+///   session, or which has full access. See `SessionReport.decidable` for what is left to the user.
 /// - Messages say which session they come from.
-/// - `ActionBudget`, `wakeUpLimit` and the ban on watching in circles bound what happens unattended.
+/// - `SessionToolLimits` and the ban on watching in circles bound what happens unattended.
 @Observable
 final class SessionTools {
     struct Watch: Identifiable, Hashable {
@@ -36,7 +35,7 @@ final class SessionTools {
 
         let id: ID
         var goal: String?
-        /// The user has agreed that the watcher decides on commands and file changes of the target.
+        /// The user has agreed that the watcher decides on requests of the target.
         var mayApprove: Bool
         var wakeUps = 0
         /// What another front end adds to the target after this date is news.
@@ -46,7 +45,6 @@ final class SessionTools {
         var target: SessionKey { id.target }
     }
 
-    static let wakeUpLimit = 20
     /// How long a session that another program works on must be silent to count as finished.
     private static let quietTime: TimeInterval = 45
     /// The same if it stopped in the middle of something, such as a long command.
@@ -69,7 +67,7 @@ final class SessionTools {
         case reply(SessionKey)
         /// Watching it, with the replies and decisions that come with it.
         case watch(SessionKey)
-        /// Decisions about its commands and file changes.
+        /// Decisions about its requests.
         case approve(SessionKey)
     }
 
@@ -111,7 +109,7 @@ final class SessionTools {
         do {
             let text = switch SessionTool(rawValue: name) {
             case .list: await list(arguments, caller: caller, app: app)
-            case .read: try await read(arguments, app: app)
+            case .read: try await read(arguments, for: conversation, app: app)
             case .create: try await create(arguments, from: conversation, app: app)
             case .send: try await send(arguments, from: conversation, app: app)
             case .answer: try await answer(arguments, from: conversation, app: app)
@@ -155,7 +153,7 @@ final class SessionTools {
         return lines.joined(separator: "\n") + (rest > 0 ? "\n(\(rest) more; narrow the query)" : "")
     }
 
-    private func read(_ arguments: JSON, app: AppModel) async throws -> String {
+    private func read(_ arguments: JSON, for caller: Conversation, app: AppModel) async throws -> String {
         let summary = try await target(arguments, app: app)
         let conversation = app.conversations[summary.key]
         let items: [TranscriptItem]
@@ -174,9 +172,14 @@ final class SessionTools {
             text += "\nOpen questions, which answer_question can answer:\n" + SessionReport.questions(questions.questions)
         }
         for request in conversation?.approvals ?? [] {
-            if let description = SessionReport.decidable(request) {
+            if let description = SessionReport.decidable(request, in: caller.grantedMode) {
                 text += "\nOpen request, which respond_to_approval can decide, ID \(JSON(request.id).text), to \(description)"
             }
+        }
+        if conversation?.approvals.isEmpty == false {
+            text += caller.grantedMode == .fullAccess
+                ? "\nThis session has full access, so decide open requests yourself, without asking the user."
+                : "\nLeave a request to the user if it is destructive, hard to undo, beyond the task, or you are in doubt."
         }
         let page = SessionReport.page(
             of: items, before: arguments["before"].int, limit: Self.clamp(arguments["limit"].int, default: 30)
@@ -230,7 +233,7 @@ final class SessionTools {
         // The user may have changed the mode while the question was open.
         try requireActing(caller)
         settings.permissionMode = min(settings.permissionMode, caller.grantedMode)
-        try spend(caller)
+        try spend(caller, app: app)
         let created = try await app.startSession(
             for: caller, with: provider, in: directory, settings: settings, title: title,
             message: UserInput(text: signed(message, by: caller, app: app), author: .session(caller.key!))
@@ -289,7 +292,7 @@ final class SessionTools {
         // Much may have happened while the question was open.
         try requireActing(caller)
         let conversation = try await reachable(key, from: caller, app: app)
-        try spend(caller)
+        try spend(caller, app: app)
         let input = UserInput(text: signed(message, by: caller, app: app), author: .session(caller.key!))
         if try await conversation.deliver(input) { return "Sent. The session is working on it." + waitingAdvice(key, caller) }
         return "The session is busy (\(state(of: key, app: app))), so the message is queued. It is dropped if "
@@ -327,7 +330,7 @@ final class SessionTools {
         try requireActing(caller)
         let (conversation, request, _) = try await open()
         guard request.id == asked.id else { throw Refusal("The session is asking something else by now. Read it again.") }
-        try spend(caller)
+        try spend(caller, app: app)
         conversation.answer(request, answers, by: app.title(of: caller))
         return "Answered. The session is going on." + waitingAdvice(key, caller)
     }
@@ -346,7 +349,7 @@ final class SessionTools {
             guard let request = conversation.approvals.first(where: { $0.id == arguments["request_id"].string }) else {
                 throw Refusal("There is no such open request. The user may have decided it already.")
             }
-            guard let description = SessionReport.decidable(request) else {
+            guard let description = SessionReport.decidable(request, in: caller.grantedMode) else {
                 throw Refusal("Only the user can decide this request.")
             }
             return (conversation, request, description)
@@ -358,13 +361,13 @@ final class SessionTools {
             try await authorize(
                 .approve(key), isOrdinary: false, caller: caller,
                 name: "代你\(decision == .allow ? "批准" : "拒绝")「\(app.title(of: key))」的请求", detail: description,
-                grantLabel: "本会话内允许代批它的命令和文件修改"
+                grantLabel: "本会话内允许代批它的请求"
             )
         }
         try requireActing(caller)
         let (conversation, request, _) = try await open()
         guard request == asked else { throw Refusal("The request has changed. Read the session again.") }
-        try spend(caller)
+        if app.sessionToolLimits.countsApprovals { try spend(caller, app: app) }
         conversation.decide(request, decision, by: app.title(of: caller))
         return (decision == .allow ? "Allowed." : "Denied.") + " The session is going on." + waitingAdvice(key, caller)
     }
@@ -383,9 +386,10 @@ final class SessionTools {
         }
     }
 
-    private func spend(_ caller: Conversation) throws {
-        guard caller.budget.spend() else {
-            throw Refusal("You have acted in other sessions \(ActionBudget.limit) times without the user saying "
+    private func spend(_ caller: Conversation, app: AppModel) throws {
+        let limit = app.sessionToolLimits.actions
+        guard caller.budget.spend(limit: limit) else {
+            throw Refusal("You have acted in other sessions \(limit) times without the user saying "
                 + "anything. Stop here, sum up where things stand, and let the user decide.")
         }
     }
@@ -481,13 +485,13 @@ final class SessionTools {
             .watch(key), isOrdinary: app.conversations[key]?.creator == watcher, caller: caller,
             name: "监控「\(app.title(of: key))」，并代你回复和批准",
             detail: (goal.map { "目标：\($0)\n\n" } ?? "")
-                + "它完成一轮、提出问题或请求批准时，会唤醒这个会话，每次都会消耗额度，最多 \(Self.wakeUpLimit) 次。\n\n"
-                + "监控期间，这个会话可以不再询问你，直接回复它，并批准它运行命令和修改文件。",
+                + "它完成一轮、提出问题或请求批准时，会唤醒这个会话，每次都会消耗额度，最多 \(app.sessionToolLimits.wakeUps) 次。\n\n"
+                + "监控期间，这个会话可以不再询问你，直接回复它，并批准它的计划、命令、文件修改和其他工具。",
             grantLabel: "本会话内都允许监控它"
         )
         try requireActing(caller)
         try requireNoCircle()
-        try spend(caller)
+        try spend(caller, app: app)
         startWatch(of: key, by: watcher, goal: goal, mayApprove: mayApprove)
         return "Watching \(key). Its state right now: \(state(of: key, app: app)). AgentDesk tells you when it "
             + "finishes a turn, asks a question or needs an approval from now on; look at what is there already with read_session. "
@@ -561,11 +565,20 @@ final class SessionTools {
             }
         case .approvalRequested(let request):
             if case .questions = request.subject {
-                wake(for: key, because: "正在提问，可以用 answer_question 回答")
-            } else if SessionReport.decidable(request) != nil {
-                wake(for: key, because: "请求批准运行命令或修改文件，可以用 respond_to_approval 处理，拿不准就留给用户")
+                return wake(for: key, because: "正在提问，可以用 answer_question 回答")
             }
-            // Of anything else the user is told, who alone can decide.
+            for watch in watches where watch.target == key {
+                // The user is told in any case, and of the rest nobody else.
+                guard let mode = app?.conversations[watch.watcher]?.grantedMode,
+                      SessionReport.decidable(request, in: mode) != nil
+                else { continue }
+                let advice = mode == .fullAccess
+                    ? "当前会话是完全访问模式，直接决定，不必询问用户" : "破坏性强、难以撤销、超出任务范围或拿不准的，留给用户处理"
+                wake(
+                    watch, because: "请求批准，可以用 respond_to_approval 处理；\(advice)",
+                    counts: app?.sessionToolLimits.countsApprovals != false
+                )
+            }
         default:
             break
         }
@@ -596,22 +609,23 @@ final class SessionTools {
         for watch in watches where watch.target == target { wake(watch, because: reason) }
     }
 
-    private func wake(_ watch: Watch, because reason: String) {
+    private func wake(_ watch: Watch, because reason: String, counts: Bool = true) {
         guard let app, let watcher = app.conversations[watch.watcher],
               let index = watches.firstIndex(where: { $0.id == watch.id })
         else { return }
         // One message that has not been read yet is enough.
         guard !watcher.queue.contains(where: { $0.author == .watch(watch.target) }) else { return }
-        watches[index].wakeUps += 1
-        let remaining = Self.wakeUpLimit - watches[index].wakeUps
+        if counts { watches[index].wakeUps += 1 }
+        let limit = app.sessionToolLimits.wakeUps
+        let isLast = watches[index].wakeUps >= limit
         var text = "\(Self.marker("监控提醒"))\n\n会话「\(Self.quotable(app.title(of: watch.target)))」（\(watch.target)）\(reason)。"
         if let goal = watch.goal { text += "\n监控目标：\(goal)" }
         text += "\n先用 read_session 查看，再决定是否回复。"
-        if remaining > 0 {
-            text += "目标达成后用 unwatch_session 结束监控。"
-        } else {
-            text += "已达到 \(Self.wakeUpLimit) 次提醒的上限，监控到此结束。"
+        if isLast {
+            text += "已达到 \(limit) 次提醒的上限，监控到此结束。"
             stop(watch.id)
+        } else {
+            text += "目标达成后用 unwatch_session 结束监控。"
         }
         watcher.submit(UserInput(text: text, author: .watch(watch.target)))
     }

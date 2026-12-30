@@ -461,7 +461,10 @@ final class Conversation: Identifiable {
         let subject = switch request.subject {
         case .command(let command, _): "运行命令：\(command.asSessionTitle(limit: 200))"
         case .fileChanges(let changes): "修改文件：\(changes.map(\.path.abbreviatingHome).joined(separator: "、"))"
-        default: ""
+        case .tool(let name, _): "使用「\(name)」"
+        case .action(let name, _): name
+        case .plan: "计划"
+        case .questions: ""
         }
         let verb = if case .allow = decision { "批准" } else { "拒绝" }
         addNotice(.info, "由会话「\(title)」代为\(verb)\(subject)")
